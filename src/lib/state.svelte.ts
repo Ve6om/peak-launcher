@@ -271,6 +271,16 @@ export async function togglePinned(inst: Instance) {
   }
 }
 
+/** Save a new order for the pinned instances. */
+export async function setPinnedOrder(ids: string[]) {
+  if (!app.settings) return;
+  try {
+    app.settings = await api.saveSettings({ ...$state.snapshot(app.settings), pinnedInstances: ids });
+  } catch (e) {
+    toast(errorText(e), 'error');
+  }
+}
+
 export async function duplicateInstance(inst: Instance) {
   try {
     const copy = await api.duplicateInstance(inst.id);
