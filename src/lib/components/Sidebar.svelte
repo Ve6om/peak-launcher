@@ -1,8 +1,8 @@
 <script lang="ts">
   import { t } from '$lib/i18n.svelte';
   import { instanceIcon, instanceBanner } from '$lib/instanceImages';
-  import { House, Library, Package, Server, Users, Images, Settings, Plus, ChevronRight } from '@lucide/svelte';
-  import { app, go, activeAccount, isRunning, openInstanceMenu } from '$lib/state.svelte';
+  import { House, Library, Package, Server, Users, Images, Settings, Plus, ChevronRight, Pin } from '@lucide/svelte';
+  import { app, go, activeAccount, isRunning, openInstanceMenu, isPinned } from '$lib/state.svelte';
   import { shownName } from '$lib/privacy.svelte';
   import type { View } from '$lib/types';
   import InstanceArt from './InstanceArt.svelte';
@@ -19,7 +19,14 @@
   ];
 
   const account = $derived(activeAccount());
-  const pinned = $derived(app.instances.slice(0, 5));
+  // Pinned instances first (in the order they were pinned), then the rest, so the list
+  // shows at least five.
+  const pinned = $derived.by(() => {
+    const ids = app.settings?.pinnedInstances ?? [];
+    const top = ids.map((id) => app.instances.find((i) => i.id === id)).filter((i) => !!i);
+    const rest = app.instances.filter((i) => !ids.includes(i.id));
+    return [...top, ...rest.slice(0, Math.max(0, 5 - top.length))];
+  });
 </script>
 
 <aside class="sidebar glass">
@@ -57,7 +64,7 @@
             <span class="pin-name">{inst.name}</span>
             <span class="pin-meta">{inst.gameVersion}</span>
           </span>
-          {#if isRunning(inst.id)}<span class="live" title={t('Running')}></span>{/if}
+          {#if isRunning(inst.id)}<span class="live" title={t('Running')}></span>{:else if isPinned(inst.id)}<span class="pinned" title={t('Pinned')}><Pin size={12} /></span>{/if}
         </button>
       {:else}
         <p class="empty">{t('No instances yet')}</p>
@@ -219,6 +226,16 @@
     box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.2);
     animation: pulse 1.6s ease-in-out infinite;
     margin-right: 4px;
+  }
+  .pinned {
+    display: grid;
+    place-items: center;
+    color: var(--faint);
+    margin-right: 2px;
+  }
+  .pin:hover .pinned,
+  .pin.active .pinned {
+    color: var(--accent);
   }
   @keyframes pulse {
     50% {

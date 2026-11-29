@@ -3,11 +3,11 @@
   // Right-click menu for an instance (cards, sidebar, hero).
   import { tick } from 'svelte';
   import { scale } from 'svelte/transition';
-  import { Play, Square, ExternalLink, SlidersHorizontal, FolderOpen, Copy, Wrench, Trash2, PackageOpen, Server, Sparkles, ArrowDownUp, MonitorPlay, FolderTree } from '@lucide/svelte';
+  import { Play, Square, ExternalLink, SlidersHorizontal, FolderOpen, Copy, Wrench, Trash2, PackageOpen, Server, Sparkles, ArrowDownUp, MonitorPlay, FolderTree, Pin, PinOff } from '@lucide/svelte';
   import { api } from '$lib/api';
   import type { Instance } from '$lib/types';
   import { packUpdates } from '$lib/packUpdates.svelte';
-  import { app, go, play, stop, isRunning, isBusy, duplicateInstance, repairInstance, createShortcut } from '$lib/state.svelte';
+  import { app, go, play, stop, isRunning, isBusy, duplicateInstance, repairInstance, createShortcut, isPinned, togglePinned } from '$lib/state.svelte';
 
   const inst = $derived(app.instances.find((i) => i.id === app.menu?.id) ?? null);
   let el = $state<HTMLDivElement>();
@@ -74,6 +74,11 @@
       <button role="menuitem" class="accent" disabled={busy} onclick={run((i) => play(i))}><Play size={15} /> {t('Play')}</button>
     {/if}
     <button role="menuitem" onclick={run((i) => go('instance', i.id))}><ExternalLink size={15} /> {t('Open')}</button>
+    {#if isPinned(inst.id)}
+      <button role="menuitem" onclick={run((i) => togglePinned(i))}><PinOff size={15} /> {t('Unpin from sidebar')}</button>
+    {:else}
+      <button role="menuitem" onclick={run((i) => togglePinned(i))}><Pin size={15} /> {t('Pin to sidebar')}</button>
+    {/if}
     <button role="menuitem" onclick={run((i) => go('instance', i.id, 'settings'))}><SlidersHorizontal size={15} /> {t('Edit settings')}</button>
     <button role="menuitem" onclick={run((i) => (app.optimizing = i))}><Sparkles size={15} /> {t('Optimize…')}</button>
     {#if inst.pack?.projectId}

@@ -25,15 +25,17 @@
 
   let s = $state<Settings>(JSON.parse(JSON.stringify(app.settings)));
 
-  // Streamer mode and the language apply straight away (from here, the title
+  // Streamer mode, the language and sidebar pins apply straight away (from here, the title
   // bar or the shortcut), so the form follows them instead of showing them as
   // unsaved changes.
   $effect(() => {
     const on = app.settings?.streamerMode ?? false;
     const lang = app.settings?.language ?? '';
+    const pins = app.settings?.pinnedInstances ?? [];
     untrack(() => {
       s.streamerMode = on;
       s.language = lang;
+      s.pinnedInstances = [...pins];
     });
   });
 

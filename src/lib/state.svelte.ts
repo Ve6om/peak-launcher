@@ -255,6 +255,22 @@ export function openInstanceMenu(e: MouseEvent, inst: Instance) {
   app.menu = { x: e.clientX, y: e.clientY, id: inst.id };
 }
 
+export function isPinned(id: string) {
+  return app.settings?.pinnedInstances?.includes(id) ?? false;
+}
+
+/** Keep an instance at the top of the sidebar, or let it go back to its normal spot. */
+export async function togglePinned(inst: Instance) {
+  if (!app.settings) return;
+  const current = app.settings.pinnedInstances ?? [];
+  const pinnedInstances = current.includes(inst.id) ? current.filter((id) => id !== inst.id) : [...current, inst.id];
+  try {
+    app.settings = await api.saveSettings({ ...$state.snapshot(app.settings), pinnedInstances });
+  } catch (e) {
+    toast(errorText(e), 'error');
+  }
+}
+
 export async function duplicateInstance(inst: Instance) {
   try {
     const copy = await api.duplicateInstance(inst.id);

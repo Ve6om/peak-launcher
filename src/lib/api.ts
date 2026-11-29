@@ -394,6 +394,7 @@ const mock = (() => {
     modpackUpdateCheck: true,
     language: '',
     streamerMode: false,
+    pinnedInstances: [],
     discordPresence: true,
     discordJoinAnyServer: false,
     lightEffects: false,
