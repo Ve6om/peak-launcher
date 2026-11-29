@@ -472,6 +472,7 @@ export interface Settings {
   language: string;
   /** Hide usernames, server addresses and folder paths while streaming. */
   streamerMode: boolean;
+  pinnedInstances: string[];
   /** Show what the player is doing on their Discord profile. */
   discordPresence: boolean;
   /** Join button on the Discord status for any server, not only listed ones. */

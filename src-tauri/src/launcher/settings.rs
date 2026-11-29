@@ -21,6 +21,8 @@ pub struct Settings {
     /// Hide usernames, server addresses and folder paths, for streaming and
     /// recording.
     pub streamer_mode: bool,
+    /// Instance ids kept at the top of the sidebar, in the order they were pinned.
+    pub pinned_instances: Vec<String>,
 
     // Java & memory
     pub memory_mb: u32,
@@ -111,6 +113,7 @@ impl Default for Settings {
             background: "aurora".into(),
             language: String::new(),
             streamer_mode: false,
+            pinned_instances: Vec::new(),
             memory_mb: 4096,
             metaspace_mb: 256,
             jvm_args: String::new(),

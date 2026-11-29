@@ -1,8 +1,8 @@
 <script lang="ts">
   import { t } from '$lib/i18n.svelte';
   import { instanceIcon, instanceBanner } from '$lib/instanceImages';
-  import { House, Library, Package, Server, Users, Images, Settings, Plus, ChevronRight } from '@lucide/svelte';
-  import { app, go, activeAccount, isRunning, openInstanceMenu } from '$lib/state.svelte';
+  import { House, Library, Package, Server, Users, Images, Settings, Plus, ChevronRight, Pin } from '@lucide/svelte';
+  import { app, go, activeAccount, isRunning, openInstanceMenu, isPinned, setPinnedOrder } from '$lib/state.svelte';
   import { shownName } from '$lib/privacy.svelte';
   import type { View } from '$lib/types';
   import InstanceArt from './InstanceArt.svelte';
@@ -19,8 +19,77 @@
   ];
 
   const account = $derived(activeAccount());
-  const pinned = $derived(app.instances.slice(0, 5));
+
+  // Drag pinned instances up and down to reorder them. Pointer events rather than
+  // HTML drag and drop, which the window's file drop handling swallows.
+  let dragOrder = $state<string[] | null>(null);
+  let dragId = $state<string | null>(null);
+  let drag: { id: string; y: number; moved: boolean } | null = null;
+  let suppressClick = false;
+  let pinsEl = $state<HTMLDivElement>();
+
+  function onpointerdown(e: PointerEvent, id: string) {
+    if (e.button !== 0 || !isPinned(id)) return;
+    drag = { id, y: e.clientY, moved: false };
+  }
+
+  function onpointermove(e: PointerEvent) {
+    if (!drag) return;
+    if (!drag.moved) {
+      if (Math.abs(e.clientY - drag.y) < 5) return;
+      drag.moved = true;
+      dragId = drag.id;
+      dragOrder = [...(app.settings?.pinnedInstances ?? [])].filter((id) => app.instances.some((i) => i.id === id));
+    }
+    const order = dragOrder!;
+    const rows = [...(pinsEl?.querySelectorAll<HTMLElement>('[data-pinned]') ?? [])];
+    // The row whose middle is nearest above the pointer decides the new spot.
+    let target = 0;
+    rows.forEach((row, i) => {
+      const r = row.getBoundingClientRect();
+      if (e.clientY > r.top + r.height / 2) target = i + 1;
+    });
+    const from = order.indexOf(drag.id);
+    if (target > from) target--;
+    if (target !== from) {
+      const next = order.filter((id) => id !== drag!.id);
+      next.splice(Math.min(target, next.length), 0, drag.id);
+      dragOrder = next;
+    }
+  }
+
+  async function onpointerup() {
+    if (!drag) return;
+    const moved = drag.moved;
+    drag = null;
+    if (!moved) return;
+    // Swallow the click that follows this pointerup, but only that one.
+    suppressClick = true;
+    setTimeout(() => (suppressClick = false), 0);
+    const order = dragOrder;
+    dragId = null;
+    if (order && JSON.stringify(order) !== JSON.stringify(app.settings?.pinnedInstances ?? [])) await setPinnedOrder(order);
+    dragOrder = null;
+  }
+
+  function open(id: string) {
+    if (suppressClick) {
+      suppressClick = false;
+      return;
+    }
+    go('instance', id);
+  }
+  // Pinned instances first (in the order they were pinned), then the rest, so the list
+  // shows at least five.
+  const pinned = $derived.by(() => {
+    const ids = dragOrder ?? app.settings?.pinnedInstances ?? [];
+    const top = ids.map((id) => app.instances.find((i) => i.id === id)).filter((i) => !!i);
+    const rest = app.instances.filter((i) => !ids.includes(i.id));
+    return [...top, ...rest.slice(0, Math.max(0, 5 - top.length))];
+  });
 </script>
+
+<svelte:window {onpointermove} {onpointerup} onpointercancel={onpointerup} />
 
 <aside class="sidebar glass">
   <nav>
@@ -44,12 +113,16 @@
       <span class="label">{t('Instances')}</span>
       <button class="add" aria-label={t('New instance')} onclick={() => (app.creating = true)}><Plus size={15} /></button>
     </div>
-    <div class="pins">
+    <div class="pins" bind:this={pinsEl}>
       {#each pinned as inst (inst.id)}
         <button
           class="pin"
           class:active={app.view === 'instance' && app.selectedId === inst.id}
-          onclick={() => go('instance', inst.id)}
+          class:dragging={dragId === inst.id}
+          data-pinned={isPinned(inst.id) ? '' : undefined}
+          title={isPinned(inst.id) ? t('Drag to reorder') : undefined}
+          onpointerdown={(e) => onpointerdown(e, inst.id)}
+          onclick={() => open(inst.id)}
           oncontextmenu={(e) => openInstanceMenu(e, inst)}
         >
           <span class="thumb"><InstanceArt loader={inst.loader} image={instanceIcon(inst) ?? instanceBanner(inst)} /></span>
@@ -57,7 +130,7 @@
             <span class="pin-name">{inst.name}</span>
             <span class="pin-meta">{inst.gameVersion}</span>
           </span>
-          {#if isRunning(inst.id)}<span class="live" title={t('Running')}></span>{/if}
+          {#if isRunning(inst.id)}<span class="live" title={t('Running')}></span>{:else if isPinned(inst.id)}<span class="pinned" title={t('Pinned')}><Pin size={12} /></span>{/if}
         </button>
       {:else}
         <p class="empty">{t('No instances yet')}</p>
@@ -184,6 +257,11 @@
   .pin.active {
     background: rgba(255, 255, 255, 0.05);
   }
+  .pin.dragging {
+    background: var(--surface-2);
+    box-shadow: 0 0 0 1px var(--stroke);
+    cursor: grabbing;
+  }
   .thumb {
     width: 32px;
     height: 32px;
@@ -219,6 +297,16 @@
     box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.2);
     animation: pulse 1.6s ease-in-out infinite;
     margin-right: 4px;
+  }
+  .pinned {
+    display: grid;
+    place-items: center;
+    color: var(--faint);
+    margin-right: 2px;
+  }
+  .pin:hover .pinned,
+  .pin.active .pinned {
+    color: var(--accent);
   }
   @keyframes pulse {
     50% {
