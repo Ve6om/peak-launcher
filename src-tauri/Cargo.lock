@@ -2211,12 +2211,23 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
  "tiff",
  "zune-core",
  "zune-jpeg",
+]
+
+[[package]]
+name = "image-webp"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "525e9ff3e1a4be2fbea1fdf0e98686a6d98b4d8f937e1bf7402245af1909e8c3"
+dependencies = [
+ "byteorder-lite",
+ "quick-error",
 ]
 
 [[package]]
@@ -3349,7 +3360,7 @@ dependencies = [
 
 [[package]]
 name = "peak-launcher"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -3384,6 +3395,8 @@ dependencies = [
  "toml 0.8.2",
  "trash",
  "uuid 1.29.2",
+ "webview2-com",
+ "windows-core 0.62.2",
  "windows-sys 0.59.0",
  "zip 2.6.1",
 ]

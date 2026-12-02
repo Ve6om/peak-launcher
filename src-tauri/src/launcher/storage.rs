@@ -55,7 +55,7 @@ pub struct More {
 
 /// Cache folders that only hold downloads Peak has finished with. Skins
 /// and the version list are left alone (they're small and used for display).
-const CACHE_PARTS: &[&str] = &["modpacks", "installers", "loader-data", "server-packs", "technic", "screenshot-previews"];
+const CACHE_PARTS: &[&str] = &["modpacks", "installers", "loader-data", "server-packs", "technic", "screenshot-previews", "banners"];
 /// Old logs and crash reports are kept this long.
 const LOG_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 
@@ -183,6 +183,15 @@ pub async fn usage(paths: &Paths) -> Result<Usage> {
     Ok(usage)
 }
 
+/// Folders the page loads pictures from. The asset protocol only allows a
+/// folder that exists when Peak starts, so they're made at startup and again
+/// after a clean removes them.
+pub fn ensure_picture_dirs(paths: &Paths) {
+    for part in ["screenshot-previews", "banners"] {
+        let _ = std::fs::create_dir_all(paths.cache().join(part));
+    }
+}
+
 /// Clear one of the `cleanable` parts. Returns the bytes freed.
 pub async fn clean(paths: &Paths, id: &str) -> Result<u64> {
     let insts = instances::list(paths).await?;
@@ -197,6 +206,7 @@ pub async fn clean(paths: &Paths, id: &str) -> Result<u64> {
                 freed += bytes;
             }
         }
+        ensure_picture_dirs(&paths);
         freed
     })
     .await

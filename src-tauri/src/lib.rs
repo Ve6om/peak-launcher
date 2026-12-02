@@ -93,6 +93,28 @@ struct StateEvent {
 
 // ---------------- versions & instances ----------------
 
+/// Ask the web view to use as little memory as it can (caches, decoded images,
+/// GPU tiles) while Peak is out of the way, and go back to normal when it's
+/// in use again. Only Windows' web view supports this.
+#[tauri::command]
+fn set_low_memory(window: tauri::WebviewWindow, low: bool) {
+    #[cfg(windows)]
+    {
+        let _ = window.with_webview(move |w| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+            };
+            use windows_core::Interface;
+            let Ok(core) = w.controller().CoreWebView2() else { return };
+            let Ok(core) = core.cast::<ICoreWebView2_19>() else { return };
+            let level = if low { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+            let _ = core.SetMemoryUsageTargetLevel(level);
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (window, low);
+}
+
 #[tauri::command]
 async fn get_versions(state: State<'_, AppState>) -> Result<VersionManifest> {
     versions::manifest(&state.paths).await
@@ -1634,6 +1656,13 @@ async fn screenshots_list(state: State<'_, AppState>) -> Result<Vec<launcher::sc
     Ok(launcher::screenshots::list(&state.paths, &all).await)
 }
 
+/// A screen-sized copy of a modpack banner: (path, just made).
+#[tauri::command]
+async fn banner_preview(state: State<'_, AppState>, url: String) -> Result<(String, bool)> {
+    let (p, fresh) = launcher::banners::banner(&state.paths, &url).await?;
+    Ok((p.to_string_lossy().into_owned(), fresh))
+}
+
 #[tauri::command]
 async fn screenshot_preview(state: State<'_, AppState>, instance_id: String, file: String) -> Result<String> {
     let p = launcher::screenshots::thumbnail(&state.paths, &instance_id, &file).await?;
@@ -1981,6 +2010,7 @@ pub fn run() {
             let root = app.path().data_dir()?.join("PeakLauncher");
             std::fs::create_dir_all(&root)?;
             let paths = Paths::new(root);
+            launcher::storage::ensure_picture_dirs(&paths);
             // Apply network settings (proxy, timeouts) before anything downloads.
             let s = tauri::async_runtime::block_on(settings::load(&paths)).unwrap_or_default();
             if let Err(e) = net::configure(&s.net_config()) {
@@ -2031,6 +2061,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            set_low_memory,
+            banner_preview,
             autostart_enabled,
             set_autostart,
             game_logs,

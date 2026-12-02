@@ -367,6 +367,9 @@
     gap: 16px;
     padding: 14px 16px;
     transition: border-color 0.2s, background 0.2s;
+    /* Rows scrolled out of view aren't drawn; long result lists stay light. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 96px;
   }
   .row:hover {
     background: var(--glass-hover);

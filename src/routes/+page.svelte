@@ -1,7 +1,7 @@
 <script lang="ts">
   import { t } from '$lib/i18n.svelte';
   import { onMount } from 'svelte';
-  import { watchVisibility } from '$lib/visibility.svelte';
+  import { watchVisibility, watchMemory } from '$lib/visibility.svelte';
   import { fade } from 'svelte/transition';
   import Background from '$lib/components/Background.svelte';
   import TitleBar from '$lib/components/TitleBar.svelte';
@@ -50,6 +50,7 @@
   onMount(() => {
     if (consoleFor) return;
     watchVisibility();
+    watchMemory(() => app.running.length > 0);
     init().catch((e) => toast(`Startup failed: ${errorText(e)}`, 'error'));
     startUpdateChecks();
   });

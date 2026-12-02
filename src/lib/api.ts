@@ -92,6 +92,10 @@ export const api = {
   /** Upload an instance's log to mclo.gs (cleaned first); returns the link. */
   logShare: (instanceId: string) => call<string>('log_share', { instanceId }),
   createShortcut: (instanceId: string) => call<string>('create_shortcut', { instanceId }),
+  /** Let the web view drop caches while Peak is out of the way (Windows only). */
+  /** A screen-sized copy of a modpack banner: [path, just made]. */
+  bannerPreview: (url: string) => call<[string, boolean]>('banner_preview', { url }),
+  setLowMemory: (low: boolean) => (isTauri ? call<void>('set_low_memory', { low }) : Promise.resolve()),
   worldsList: (instanceId: string) => call<WorldInfo[]>('worlds_list', { instanceId }),
   worldRename: (instanceId: string, folder: string, name: string) => call<void>('world_rename', { instanceId, folder, name }),
   worldCopy: (instanceId: string, folder: string) => call<string>('world_copy', { instanceId, folder }),

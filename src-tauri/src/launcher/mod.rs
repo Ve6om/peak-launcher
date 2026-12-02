@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod apicache;
+pub mod banners;
 pub mod appimage;
 pub mod distros;
 pub mod curseforge;
