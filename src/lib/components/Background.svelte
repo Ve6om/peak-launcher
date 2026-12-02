@@ -18,6 +18,24 @@
   // there the glow is drawn as gradients shaped exactly like the blurred
   // circles instead. Same picture, a fraction of the work.
   const baked = $derived(app.info?.os === 'linux' || light);
+  // The glow drifts a few pixels a second under a heavy blur, so it's stepped
+  // 30 times a second instead of at the screen's full refresh rate. It looks
+  // the same and the graphics work drops by about three quarters.
+  let bg: HTMLDivElement;
+  $effect(() => {
+    // Read so the effect re-runs when the blobs are added or removed.
+    void aurora;
+    const anims = [...bg.querySelectorAll('.blob')].flatMap((b) => b.getAnimations());
+    for (const a of anims) a.pause();
+    if (paused) return;
+    let last = performance.now();
+    const timer = setInterval(() => {
+      const now = performance.now();
+      for (const a of anims) a.currentTime = Number(a.currentTime ?? 0) + (now - last);
+      last = now;
+    }, 1000 / 30);
+    return () => clearInterval(timer);
+  });
   $effect(() => {
     document.documentElement.classList.toggle('light-fx', light);
   });
@@ -52,7 +70,7 @@
   const contours = peaks.flatMap((p) => Array.from({ length: p.rings }, (_, k) => ({ d: ring(p, k), index: (k + 1) % 5 === 0 })));
 </script>
 
-<div class="bg" class:paused class:baked aria-hidden="true">
+<div class="bg" class:paused class:baked aria-hidden="true" bind:this={bg}>
   {#if aurora}
     <div class="blob violet"></div>
     <div class="blob cyan"></div>
@@ -133,7 +151,6 @@
     animation: drift2 44s ease-in-out infinite alternate;
   }
   .paused .blob {
-    animation-play-state: paused;
     will-change: auto;
   }
   /* A circle blurred by 90px, drawn directly: a gradient following the blur's
