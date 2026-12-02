@@ -12,6 +12,31 @@ export const view = $state({
 
 let started = false;
 
+/**
+ * Peak is out of the way: minimized, hidden to the tray, or behind a running
+ * game. The web view then trims its memory, and fills back up when you come back.
+ */
+export function watchMemory(gameRunning: () => boolean) {
+  let low = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  $effect.root(() => {
+    $effect(() => {
+      const want = !view.shown || (gameRunning() && !view.focused);
+      clearTimeout(timer);
+      // Going low waits a few seconds so a quick alt-tab doesn't throw caches away;
+      // coming back is immediate.
+      timer = setTimeout(
+        () => {
+          if (want === low) return;
+          low = want;
+          import('./api').then(({ api }) => api.setLowMemory(want)).catch(() => {});
+        },
+        want ? 5000 : 0
+      );
+    });
+  });
+}
+
 export function watchVisibility() {
   if (started || typeof document === 'undefined') return;
   started = true;

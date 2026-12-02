@@ -30,7 +30,8 @@
         "scope": [
           "$DATA/PeakLauncher/instances/*/peak-*",
           "$DATA/PeakLauncher/instances/*/minecraft/screenshots/*",
-          "$DATA/PeakLauncher/cache/screenshot-previews/*"
+          "$DATA/PeakLauncher/cache/screenshot-previews/*",
+          "$DATA/PeakLauncher/cache/banners/*"
         ]
       }
     }

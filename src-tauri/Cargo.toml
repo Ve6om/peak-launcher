@@ -36,7 +36,7 @@ chrono = { version = "0.4", features = ["serde"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
 tar = "0.4"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 trash = "5"
 arboard = { version = "3", features = ["wayland-data-control"] }
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
@@ -57,3 +57,6 @@ strip = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+# Same versions the web view already uses; only for its low-memory setting.
+webview2-com = "0.39"
+windows-core = "0.62"

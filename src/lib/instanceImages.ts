@@ -4,6 +4,7 @@
 import { isTauri } from './api';
 import { app } from './state.svelte';
 import type { Instance } from './types';
+import { bannerPreview } from './bannerPreviews.svelte';
 
 let toUrl: ((path: string) => string) | null = null;
 if (isTauri) {
@@ -24,5 +25,5 @@ export function instanceIcon(inst: Instance): string | null {
 
 /** The wide banner: the player's own, else the modpack's cover art. */
 export function instanceBanner(inst: Instance): string | null {
-  return ownPicture(inst, inst.customBanner) ?? inst.pack?.bannerUrl ?? null;
+  return ownPicture(inst, inst.customBanner) ?? bannerPreview(inst.pack?.bannerUrl);
 }

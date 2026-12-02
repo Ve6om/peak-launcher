@@ -464,7 +464,10 @@ export async function init() {
   });
   await on<LogLine & { instanceId: string }>('game-log', (l) => {
     const list = (app.logs[l.instanceId] ??= []);
-    list.push({ line: l.line, stream: l.stream });
+    list.push(new Line(l.line, l.stream));
+    // Keep the newest lines, like the pop-out console and Peak's own copy.
+    // Trimmed in batches so a chatty game doesn't shift the list every line.
+    if (list.length > MAX_LOG_LINES + 500) list.splice(0, list.length - MAX_LOG_LINES);
     // A load error while the game is still open (e.g. behind Fabric's error
     // window): explain it now, once the whole message has been printed.
     if (app.modSearches[l.instanceId]) {
@@ -561,6 +564,20 @@ function askJavaOnce(inst: Instance): Promise<boolean> {
 
 export async function stop(inst: Instance) {
   await api.stop(inst.id);
+}
+
+/** How many console lines the launcher keeps per instance while the game runs. */
+const MAX_LOG_LINES = 5000;
+
+/**
+ * A console line. A class rather than a plain object so Svelte doesn't wrap
+ * every line in its own reactive proxy: the list is watched, lines never change.
+ */
+class Line implements LogLine {
+  constructor(
+    readonly line: string,
+    readonly stream: LogLine['stream']
+  ) {}
 }
 
 // ---- formatting helpers ----

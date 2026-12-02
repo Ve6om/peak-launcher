@@ -459,6 +459,9 @@
     padding: 8px 8px 8px 10px;
     border-radius: 12px;
     transition: background 0.15s, opacity 0.2s;
+    /* Big modpacks list hundreds of mods: skip drawing the ones out of view. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 56px;
   }
   .item:hover {
     background: rgba(255, 255, 255, 0.04);
