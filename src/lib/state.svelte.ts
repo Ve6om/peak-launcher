@@ -75,6 +75,8 @@ export const app = $state({
   optimizing: null as Instance | null,
   /** Instance being moved to a Library group. */
   grouping: null as Instance | null,
+  /** Instance being shared with a friend (picking who, from its right-click menu). */
+  sharing: null as Instance | null,
   /** A game that just crashed, with what the crash helper found. */
   crash: null as { instanceId: string; diagnosis: CrashDiagnosis } | null,
   /** Broken-mod searches going on, by instance id. */

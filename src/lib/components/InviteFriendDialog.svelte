@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from '$lib/i18n.svelte';
+  import { untrack } from 'svelte';
   // Invite a friend: join the server you're on, and/or copy one of your
   // instances. Shows exactly what goes along before anything is sent: the
   // modpack it's based on, what you changed, and (only if you tick them)
@@ -13,12 +14,25 @@
   import { myJoin, sendInvite } from '$lib/social.svelte';
   import type { ShareConfig, ShareOutgoing } from '$lib/types';
 
-  let { friend, onclose }: { friend: { uuid: string; name: string }; onclose: () => void } = $props();
+  let {
+    friend,
+    onclose,
+    instance = null,
+    shareOnly = false
+  }: {
+    friend: { uuid: string; name: string };
+    onclose: () => void;
+    /** The instance this is about: the one being played, or the one being shared. */
+    instance?: string | null;
+    /** Opened from an instance's "Share with a friend": no "Join me". */
+    shareOnly?: boolean;
+  } = $props();
 
-  const join = myJoin();
+  const join = untrack(() => (shareOnly ? null : myJoin()));
   let withJoin = $state(!!join);
   let withShare = $state(!join);
-  let instanceId = $state<string | null>(app.running[0] ?? app.selectedId ?? app.instances[0]?.id ?? null);
+  let instanceId = $state<string | null>(untrack(() => instance) ?? app.running[0] ?? app.selectedId ?? app.instances[0]?.id ?? null);
+  const instanceName = $derived(app.instances.find((i) => i.id === instanceId)?.name ?? '');
   let outgoing = $state<ShareOutgoing | null>(null);
   let loading = $state(false);
   let error = $state<string | null>(null);
@@ -52,6 +66,27 @@
       .finally(() => (loading = false));
   });
 
+  // Where the friend's Peak gets the pack from, and whether its author makes
+  // players download it by hand (CurseForge lets authors turn launchers off).
+  const packSource = $derived.by(() => {
+    const id = outgoing?.manifest.pack?.id ?? '';
+    if (id.startsWith('cf:')) return 'CurseForge';
+    if (id.startsWith('ftb:')) return 'FTB';
+    if (id.startsWith('technic:')) return 'Technic';
+    return 'Modrinth';
+  });
+  let packByHand = $state(false);
+  $effect(() => {
+    const pack = outgoing?.manifest.pack;
+    packByHand = false;
+    if (!pack?.id.startsWith('cf:')) return;
+    api
+      .modpackManualInfo(pack.id, pack.version)
+      .then((info) => {
+        if (outgoing?.manifest.pack?.id === pack.id) packByHand = !!info;
+      })
+      .catch(() => {});
+  });
   const packName = $derived(outgoing?.manifest.pack ? [outgoing.manifest.pack.name, outgoing.manifest.pack.versionName].filter(Boolean).join(' ') : '');
   const pickedList = $derived(outgoing ? outgoing.configs.filter((c) => picked.has(c.path)) : []);
   const pickedBytes = $derived(pickedList.reduce((n, c) => n + c.size, 0));
@@ -105,8 +140,14 @@
   }
 </script>
 
-<Modal title={t('Invite {name}', { name: friend.name })} subtitle={t('They\'ll see it in Peak and choose what to do.')} width={560} {onclose}>
+<Modal
+  title={shareOnly ? t('Share {instance} with {name}', { instance: instanceName, name: friend.name }) : t('Invite {name}', { name: friend.name })}
+  subtitle={t('They\'ll see it in Peak and choose what to do.')}
+  width={560}
+  {onclose}
+>
   <div class="options">
+    {#if !shareOnly}
     <label class="option" class:off={!join}>
       <input type="checkbox" bind:checked={withJoin} disabled={!join} />
       <Server size={17} />
@@ -126,18 +167,21 @@
       <input type="checkbox" bind:checked={withShare} disabled={!app.instances.length} />
       <Package size={17} />
       <span>
-        <b>{t('Share an instance')}</b>
+        <b>{instance ? t('Share {instance}', { instance: instanceName }) : t('Share an instance')}</b>
         <small>{t('They get a copy with the same versions and mods.')}</small>
       </span>
     </label>
+    {/if}
 
     {#if withShare}
-      <div class="share">
-        <Select
-          value={instanceId}
-          options={app.instances.map((i) => ({ value: i.id, label: i.name }))}
-          onchange={(v: string | null) => (instanceId = v)}
-        />
+      <div class="share" class:alone={shareOnly}>
+        {#if !instance}
+          <Select
+            value={instanceId}
+            options={app.instances.map((i) => ({ value: i.id, label: i.name }))}
+            onchange={(v: string | null) => (instanceId = v)}
+          />
+        {/if}
         {#if loading}
           <p class="quiet">{t('Checking what can go along…')}</p>
         {:else if error}
@@ -147,7 +191,15 @@
             <div class="based">
               <Package size={15} />
               <div>
-                <b>{t('Based on {pack}', { pack: packName })}</b>
+                <b>{t('Modpack found: {pack}', { pack: packName })} <span class="source">{packSource}</span></b>
+                <small>
+                  {t('When {name} opens the invite, Peak asks them to install it from {source}, then adds your changes. Nothing installs until they say yes.', { name: friend.name, source: packSource })}
+                </small>
+                {#if packByHand}
+                  <small class="hand">
+                    {t('Its author doesn\'t let launchers download it, so Peak opens its CurseForge page for {name} and installs it as soon as the download finishes.', { name: friend.name })}
+                  </small>
+                {/if}
                 {#if outgoing.diff}
                   {#if outgoing.diff.added.length || outgoing.diff.removed.length}
                     <details>
@@ -176,11 +228,10 @@
 
           <p class="count">
             {#if outgoing.manifest.pack}
-              {t('The {pack} modpack from its own page', { pack: outgoing.manifest.pack.name ?? '' })}
               {#if !outgoing.recorded}
-                · {t('then any of your mods it doesn\'t include, from Modrinth')}
+                {t('Plus any of your mods the pack doesn\'t include, from Modrinth.')}
               {:else if outgoing.fromModrinth}
-                · {outgoing.fromModrinth === 1 ? t('plus 1 file from Modrinth') : t('plus {n} files from Modrinth', { n: outgoing.fromModrinth })}
+                {outgoing.fromModrinth === 1 ? t('Plus 1 file you added, from Modrinth.') : t('Plus {n} files you added, from Modrinth.', { n: outgoing.fromModrinth })}
               {/if}
             {:else}
               {outgoing.fromModrinth === 1 ? t('1 file from Modrinth goes along') : t('{n} files from Modrinth go along', { n: outgoing.fromModrinth })}
@@ -265,6 +316,8 @@
     <Info size={14} />
     {#if configsOn}
       {t('The list of mods and the settings files you picked are sent, never mods themselves, worlds, scripts or anything else. Your friend\'s Peak downloads mods from Modrinth itself and shows them everything first.')}
+    {:else if withShare && outgoing?.manifest.pack}
+      {t('Only the modpack\'s name and version and the list of your changes are sent, never files, worlds or settings. Your friend\'s Peak downloads the pack from {source} and other mods from Modrinth itself.', { source: packSource })}
     {:else}
       {t('Only the list of mods, resource packs and shaders is sent, never files, worlds, configs or settings. Your friend\'s Peak downloads everything from Modrinth itself.')}
     {/if}
@@ -324,6 +377,9 @@
     gap: 10px;
     padding: 4px 2px 0 40px;
   }
+  .share.alone {
+    padding: 0;
+  }
   .based {
     display: flex;
     gap: 10px;
@@ -347,6 +403,19 @@
   .based b {
     font-size: 13.5px;
     font-weight: 600;
+  }
+  .source {
+    margin-left: 6px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 560;
+    color: var(--muted);
+    background: rgba(255, 255, 255, 0.06);
+    vertical-align: 1px;
+  }
+  .based small.hand {
+    color: var(--muted);
   }
   .plus {
     color: #86efac;

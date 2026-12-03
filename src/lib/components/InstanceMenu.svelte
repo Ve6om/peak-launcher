@@ -3,7 +3,8 @@
   // Right-click menu for an instance (cards, sidebar, hero).
   import { tick } from 'svelte';
   import { scale } from 'svelte/transition';
-  import { Play, Square, ExternalLink, SlidersHorizontal, FolderOpen, Copy, Wrench, Trash2, PackageOpen, Server, Sparkles, ArrowDownUp, MonitorPlay, FolderTree, Pin, PinOff } from '@lucide/svelte';
+  import { Play, Square, ExternalLink, SlidersHorizontal, FolderOpen, Copy, Wrench, Trash2, PackageOpen, Server, Sparkles, ArrowDownUp, MonitorPlay, FolderTree, Pin, PinOff, Send } from '@lucide/svelte';
+  import { social } from '$lib/social.svelte';
   import { api } from '$lib/api';
   import type { Instance } from '$lib/types';
   import { packUpdates } from '$lib/packUpdates.svelte';
@@ -91,6 +92,9 @@
     <button role="menuitem" onclick={run((i) => duplicateInstance(i))}><Copy size={15} /> {t('Duplicate')}</button>
     <button role="menuitem" onclick={run((i) => createShortcut(i))}><MonitorPlay size={15} /> {t('Desktop shortcut')}</button>
     <button role="menuitem" onclick={run((i) => (app.grouping = i))}><FolderTree size={15} /> {inst.group ? t('Change group…') : t('Add to group…')}</button>
+    {#if social.on}
+      <button role="menuitem" onclick={run((i) => (app.sharing = i))}><Send size={15} /> {t('Share with a friend…')}</button>
+    {/if}
     <button role="menuitem" onclick={run((i) => (app.exporting = i))}><PackageOpen size={15} /> {t('Export as modpack…')}</button>
     <button role="menuitem" onclick={run((i) => (app.serverPack = i))}><Server size={15} /> {t('Export as server pack…')}</button>
     <button role="menuitem" disabled={busy || running} onclick={run((i) => repairInstance(i))}><Wrench size={15} /> {t('Verify & repair')}</button>

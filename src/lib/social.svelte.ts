@@ -42,6 +42,13 @@ export interface FriendInvite {
   share: { name: string; gameVersion: string; loader: string; pack: FriendActivity['pack']; files: number; configs?: number } | null;
 }
 
+/** An invite this player sent, and the friend's answer so far. */
+export interface SentInvite extends FriendInvite {
+  /** seen: closed by a launcher from before invites had answers. */
+  status: 'waiting' | 'accepted' | 'declined' | 'seen';
+  answeredAt: number | null;
+}
+
 export interface SocialState {
   me: { uuid: string; name: string; appearOffline: boolean; hideServer: boolean };
   friends: Friend[];
@@ -49,6 +56,9 @@ export interface SocialState {
   outgoing: FriendRequest[];
   blocked: FriendRequest[];
   invites: FriendInvite[];
+  /** Missing from servers before invites had answers. */
+  sent?: SentInvite[];
+  inviteHours?: number;
 }
 
 const KEY = 'peak.friends';
@@ -112,6 +122,13 @@ function take(next: SocialState) {
     for (const r of next.incoming) if (!asked.has(r.uuid)) toast(t('{name} sent you a friend request', { name: r.name }));
     const invited = new Map(social.data?.invites?.map((i) => [i.uuid, i.at]) ?? []);
     for (const i of next.invites ?? []) if (invited.get(i.uuid) !== i.at) toast(t('{name} invited you to play', { name: i.name }));
+    // Answers to invites this player sent.
+    const was = new Map(social.data?.sent?.map((i) => [i.uuid + i.at, i.status]) ?? []);
+    for (const i of next.sent ?? []) {
+      if (was.get(i.uuid + i.at) !== 'waiting') continue;
+      if (i.status === 'accepted') toast(t('{name} accepted your invite', { name: i.name }), 'success');
+      else if (i.status === 'declined') toast(t('{name} declined your invite', { name: i.name }));
+    }
   }
   seenOnline = online;
   social.data = next;
@@ -285,10 +302,10 @@ export async function socialAction(path: string, body: Record<string, unknown>):
 
 /** Join a friend: the same dialog an invite link opens. */
 export function joinFriend(f: Friend) {
-  joinActivity(f.activity);
+  joinActivity(f.activity, { name: f.name, invited: false });
 }
 
-function joinActivity(a: FriendActivity | null) {
+function joinActivity(a: FriendActivity | null, from: JoinInvite['from']) {
   if (!a?.server) return;
   const join: JoinInvite = {
     address: a.server.address,
@@ -297,9 +314,22 @@ function joinActivity(a: FriendActivity | null) {
     pack: a.pack?.id ?? null,
     packName: a.pack?.name ?? null,
     version: a.pack?.version ?? null,
-    versionName: a.pack?.versionName ?? null
+    versionName: a.pack?.versionName ?? null,
+    from
   };
   invite.current = join;
+}
+
+/** The same server, however it was typed ("Play.Example.com:25565" is "play.example.com"). */
+export function sameServer(a: string, b: string): boolean {
+  const norm = (s: string) => s.trim().toLowerCase().replace(/\.$/, '').replace(/:25565$/, '');
+  return norm(a) === norm(b);
+}
+
+/** True while this player is in a game on `address`. */
+export function onServer(address: string): boolean {
+  const me = myJoin();
+  return !!me?.server && sameServer(me.server.address, address);
 }
 
 /** Friends online right now, for the sidebar badge. */
@@ -331,12 +361,30 @@ export async function sendInvite(uuid: string, body: { join?: FriendActivity | n
   return ok;
 }
 
-export const dismissInvite = (uuid: string) => socialAction('dismiss-invite', { uuid });
+/** Say yes or no to a friend's invite (the sender sees which). Quiet if it
+ *  was already answered, say by joining and then installing from the same one. */
+export async function answerInvite(uuid: string, answer: 'accepted' | 'declined') {
+  try {
+    const next = await call('answer-invite', { uuid, answer });
+    if (next) take(next);
+  } catch {
+    // Already answered, taken back, or run out.
+  }
+}
+
+/** Take back an invite you sent, or clear one that's been answered. */
+export const cancelInvite = (uuid: string) => socialAction('cancel-invite', { uuid });
+
+/** When an invite stops working, from when it was sent. */
+export const inviteExpires = (at: number) => at + (social.data?.inviteHours ?? 24) * 3600e3;
+
+/** The waiting invite you sent this friend, if any. */
+export const sentTo = (uuid: string) => social.data?.sent?.find((i) => i.uuid === uuid && i.status === 'waiting') ?? null;
 
 /** Accept a "Join me". */
+/** Open the join dialog for an invite. It counts as accepted once they join. */
 export function joinInvite(i: FriendInvite) {
-  joinActivity(i.join);
-  void dismissInvite(i.uuid);
+  joinActivity(i.join, { name: i.name, invited: true, uuid: i.uuid });
 }
 
 /** The shared instance open in the "install a friend's instance" dialog. */

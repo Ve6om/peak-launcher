@@ -67,7 +67,7 @@
 </script>
 
 {#if cur}
-  <Modal title={t('Download {name} from CurseForge', { name: cur.info.name })} subtitle={cur.info.version} width={520} onclose={() => !installing && (manualPack.current = null)}>
+  <Modal title={t('Download {name} from CurseForge', { name: cur.info.name })} subtitle={cur.info.version} width={560} onclose={() => !installing && (manualPack.current = null)}>
     <div class="body">
       {#if cur.info.iconUrl}<img src={cur.info.iconUrl} alt="" />{/if}
       <p>
@@ -128,8 +128,17 @@
   }
   footer {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 8px;
     margin-top: 18px;
+  }
+  footer .btn {
+    white-space: nowrap;
+  }
+  /* Cancel sits on its own at the left, so longer translations wrap the
+     other two onto a new line instead of pushing it out of the dialog. */
+  footer .ghost {
+    margin-right: auto;
   }
 </style>

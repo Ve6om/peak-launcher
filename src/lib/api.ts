@@ -599,7 +599,12 @@ const mock = (() => {
     invites: [
       { uuid: '1'.repeat(32), name: 'PixelFox', at: ago(2), join: { playing: true, instance: 'Survival', gameVersion: '1.21.4', pack: null, server: { address: 'play.example.com', name: 'Example SMP' } }, share: null },
       { uuid: '2'.repeat(32), name: 'CraftyCat', at: ago(5), join: null, share: { name: 'Crafty’s Fabric', gameVersion: '1.21.4', loader: 'fabric', pack: null, files: 4, configs: 3 } }
-    ] as { uuid: string; [k: string]: unknown }[]
+    ] as { uuid: string; [k: string]: unknown }[],
+    sent: [
+      { uuid: '3'.repeat(32), name: 'Steve_Builds', at: ago(4), status: 'waiting', answeredAt: null, join: { playing: true, gameVersion: '1.21.4', server: { address: 'play.example.com', name: 'Example SMP' } }, share: null },
+      { uuid: '4'.repeat(32), name: 'NightOwl42', at: ago(90), status: 'declined', answeredAt: ago(60), join: null, share: { name: 'Survival Island', gameVersion: '1.21.4', loader: 'fabric', pack: null, files: 12 } }
+    ] as { uuid: string; at: number; status: string; [k: string]: unknown }[],
+    inviteHours: 24
   };
   function socialMock(path: string, body: Record<string, unknown>) {
     const drop = <T extends { uuid: unknown }>(list: T[]) => list.filter((x) => x.uuid !== body.uuid);
@@ -635,10 +640,34 @@ const mock = (() => {
       case 'unblock':
         social.blocked = drop(social.blocked);
         break;
-      case 'invite':
+      case 'invite': {
+        const who = (social.friends as { uuid: string; name: string }[]).find((x) => x.uuid === body.uuid);
+        social.sent = drop(social.sent);
+        if (who) {
+          const share = body.share as { name: string; gameVersion: string; loader: string; files: unknown[] } | null;
+          social.sent.unshift({
+            uuid: who.uuid,
+            name: who.name,
+            at: Date.now(),
+            status: 'waiting',
+            answeredAt: null,
+            join: body.join ?? null,
+            share: share ? { name: share.name, gameVersion: share.gameVersion, loader: share.loader, pack: null, files: share.files.length } : null
+          });
+          // A made-up friend answers a little later.
+          setTimeout(() => {
+            const s = social.sent.find((x) => x.uuid === who.uuid);
+            if (s?.status === 'waiting') Object.assign(s, { status: 'accepted', answeredAt: Date.now() });
+          }, 20_000);
+        }
         break;
+      }
+      case 'answer-invite':
       case 'dismiss-invite':
         social.invites = drop(social.invites);
+        break;
+      case 'cancel-invite':
+        social.sent = drop(social.sent);
         break;
       case 'invite-details':
         return {
