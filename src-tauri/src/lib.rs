@@ -77,6 +77,20 @@ struct InstallEvent {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct AutoEvent {
+    instance_id: String,
+    mod_name: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefusedEvent {
+    instance_id: String,
+    path: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct LogEvent {
     instance_id: String,
     line: String,
@@ -142,7 +156,11 @@ async fn create_instance(
     if kind != Loader::Vanilla && loader_version.as_deref().unwrap_or("").is_empty() {
         return Err(Error::msg("Pick a loader version."));
     }
-    instances::create(&state.paths, &name, &game_version, &loader, loader_version).await
+    let mut inst = instances::create(&state.paths, &name, &game_version, &loader, loader_version).await?;
+    // Nothing in it yet, so any mod from elsewhere added later counts as new.
+    inst.protection_seen = Some(Vec::new());
+    instances::save(&state.paths, &inst).await?;
+    Ok(inst)
 }
 
 #[tauri::command]
@@ -339,36 +357,85 @@ async fn launch_instance(app: AppHandle, state: State<'_, AppState>, id: String,
     if let Err(e) = launcher::shared::before_launch(&paths, &plan.game_dir, &inst.shared, &inst.game_version) {
         log(format!("[Peak] Couldn't bring in the shared settings and packs: {e}"), "launcher");
     }
-    log(format!("[Peak] {}", launch::redacted(&plan, account.access_token.as_deref())), "launcher");
-    let mut cmd = tokio::process::Command::new(&plan.program);
-    cmd.args(&plan.args)
-        .envs(plan.env.iter().cloned())
-        .current_dir(&plan.game_dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    let mut child = cmd.spawn().map_err(|e| Error::msg(format!("Couldn't start the game: {e}")))?;
-    let pid = child.id();
+    if let Some(name) = launcher::protect::check_new_mods(&paths, &mut inst, &settings).await {
+        log(format!("[Peak] {name} isn't on Modrinth or CurseForge, so this instance is protected from now on. Pick Normal in its Settings tab if you trust it."), "launcher");
+        let _ = app.emit("protection-auto", AutoEvent { instance_id: id.clone(), mod_name: name });
+    }
+    if inst.protection_seen.is_some() {
+        let _ = instances::save(&paths, &inst).await;
+    }
+    let protect = match launcher::protect::decide(&paths, &inst, &settings).await {
+        Some(why) => match launcher::protect::available() {
+            Ok(()) => Some(why),
+            Err(note) => {
+                log(format!("[Peak] {note} This game runs without it."), "launcher");
+                None
+            }
+        },
+        None => None,
+    };
+    // Folders a protected game is refused, to offer them to the player.
+    let mut refused: Option<launcher::protect::RefusedFolders> = None;
+    let mut offline = false;
+    let (mut game, pid, stdout, stderr) = if let Some(why) = protect {
+        // Straight to Java: wrappers and GameMode would run outside the protection.
+        let args = launcher::protect::java_args(&paths, &id, &plan.java_args);
+        let shown = launch::LaunchPlan { program: plan.java.to_string_lossy().into_owned(), args: args.clone(), ..plan.clone() };
+        log(format!("[Peak] Protected play is on ({why}). The game can only open its own folder and the game files it needs."), "launcher");
+        log(format!("[Peak] {}", launch::redacted(&shown, account.access_token.as_deref())), "launcher");
+        let folders: Vec<_> = settings.protection_folders.iter().chain(&inst.protection_folders).cloned().collect();
+        let network = inst.protection_network.unwrap_or(settings.protection_network);
+        if !network {
+            log("[Peak] This instance is kept offline.".to_string(), "launcher");
+        }
+        refused = Some(launcher::protect::RefusedFolders::new(&paths, &plan.game_dir, &folders));
+        offline = !network;
+        let access = launcher::protect::access_for(&paths, &id, &plan.game_dir, &plan.java, &folders, network);
+        let env = launcher::protect::environment(&paths, &id, std::env::vars(), &plan.env);
+        let sp = launcher::protect::spawn(&paths, &plan.java, &args, &env, &plan.game_dir, &access).await?;
+        (Game::Protected(sp.process), Some(sp.pid), Some(sp.stdout), Some(sp.stderr))
+    } else {
+        log(format!("[Peak] {}", launch::redacted(&plan, account.access_token.as_deref())), "launcher");
+        let mut cmd = tokio::process::Command::new(&plan.program);
+        cmd.args(&plan.args)
+            .envs(plan.env.iter().cloned())
+            .current_dir(&plan.game_dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let mut child = cmd.spawn().map_err(|e| Error::msg(format!("Couldn't start the game: {e}")))?;
+        let pid = child.id();
+        let out = child.stdout.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Send + Unpin>);
+        let err = child.stderr.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Send + Unpin>);
+        (Game::Plain(child), pid, out, err)
+    };
     // Set by the log readers when the game prints that its window is up.
     let window_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let refused = refused.map(|r| Arc::new(std::sync::Mutex::new(r)));
+    let report_refused = refused.clone();
 
-    for (pipe, stream) in [
-        (child.stdout.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Send + Unpin>), "stdout"),
-        (child.stderr.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Send + Unpin>), "stderr"),
-    ] {
+    for (pipe, stream) in [(stdout, "stdout"), (stderr, "stderr")] {
         if let Some(pipe) = pipe {
             let app = app.clone();
             let id = id.clone();
             let window_seen = window_seen.clone();
+            let refused = refused.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(pipe).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
                     if window::looks_like_window_opened(&line) {
                         window_seen.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
+                    let folder = refused.as_ref().and_then(|r| r.lock().unwrap().check(&line));
                     push_log(&app, &id, line, stream);
+                    if let Some(folder) = folder {
+                        let _ = app.emit(
+                            "protection-refused",
+                            RefusedEvent { instance_id: id.clone(), path: folder.to_string_lossy().into_owned() },
+                        );
+                    }
                 }
             });
         }
@@ -400,14 +467,25 @@ async fn launch_instance(app: AppHandle, state: State<'_, AppState>, id: String,
     let after_launch = settings.after_launch.clone();
     tokio::spawn(async move {
         let code = tokio::select! {
-            status = child.wait() => status.ok().and_then(|s| s.code()),
+            code = game.wait() => code,
             _ = kill_rx => {
-                let _ = child.kill().await;
+                game.kill().await;
                 None
             }
         };
         app2.state::<AppState>().running.lock().unwrap().remove(&id);
         app2.state::<AppState>().pids.lock().unwrap().remove(&id);
+        if let Some(r) = &report_refused {
+            let report = launcher::protect::Report {
+                ended: chrono::Utc::now(),
+                minutes: started.elapsed().as_secs() / 60,
+                offline,
+                refused: r.lock().unwrap().found(),
+            };
+            if launcher::protect::save_report(&paths, &id, &report).await.is_ok() {
+                let _ = app2.emit("protection-report", RefusedEvent { instance_id: id.clone(), path: String::new() });
+            }
+        }
         if let Ok(mut fresh) = instances::get(&paths, &id).await {
             fresh.playtime_secs += started.elapsed().as_secs();
             let _ = instances::save(&paths, &fresh).await;
@@ -432,6 +510,30 @@ async fn launch_instance(app: AppHandle, state: State<'_, AppState>, id: String,
         let _ = app2.emit("game-state", StateEvent { instance_id: id, state: "stopped", exit_code: code });
     });
     Ok(())
+}
+
+/// A running game, started normally or with protected play.
+enum Game {
+    Plain(tokio::process::Child),
+    Protected(launcher::protect::Process),
+}
+
+impl Game {
+    async fn wait(&mut self) -> Option<i32> {
+        match self {
+            Game::Plain(c) => c.wait().await.ok().and_then(|s| s.code()),
+            Game::Protected(p) => p.wait().await,
+        }
+    }
+
+    async fn kill(&mut self) {
+        match self {
+            Game::Plain(c) => {
+                let _ = c.kill().await;
+            }
+            Game::Protected(p) => p.kill(),
+        }
+    }
 }
 
 #[tauri::command]
@@ -869,7 +971,7 @@ async fn modpack_change_version(
     launcher::packupdate::back_up_mods(&paths, &id, &old.version_number).await?;
     instances::save(&paths, &inst).await?;
     let cleanup = downloaded_zip(&app, &file_path, remove_file);
-    spawn_pack_install(app, paths, inst.clone(), archive, kind, cf, cleanup);
+    spawn_pack_install(app, paths, inst.clone(), archive, kind, cf, cleanup, None);
     Ok(inst)
 }
 
@@ -878,6 +980,14 @@ enum PackKind {
     CurseForge(curseforge::Manifest),
     Ftb(ftb::Manifest),
     Technic(technic::Plan),
+    /// An empty instance (a shared one without a modpack): only extras.
+    Plain,
+}
+
+/// A friend's shared instance, applied after the pack (if any) installs.
+struct ShareExtras {
+    manifest: launcher::share::Manifest,
+    has_pack: bool,
 }
 
 /// A pack zip Peak found in Downloads for the player, to tidy away once
@@ -910,18 +1020,30 @@ async fn modpack_install(
     remove_file: Option<bool>,
 ) -> Result<Instance> {
     let paths = state.paths.clone();
+    pack_install(app, paths, project_id, version_id, file_path, remove_file, None).await
+}
+
+async fn pack_install(
+    app: AppHandle,
+    paths: Paths,
+    project_id: Option<String>,
+    version_id: Option<String>,
+    file_path: Option<String>,
+    remove_file: Option<bool>,
+    extras: Option<ShareExtras>,
+) -> Result<Instance> {
     let cleanup = downloaded_zip(&app, &file_path, remove_file);
     let cf = cf_client(&paths).await.ok();
     if let Some(pid) = project_id.as_deref().filter(|p| ftb::is_ftb(p)) {
         let (manifest, info) = ftb::fetch(pid, version_id.as_deref()).await?;
         let inst = ftb::prepare(&paths, &manifest, info).await?;
-        spawn_pack_install(app, paths, inst.clone(), std::path::PathBuf::new(), PackKind::Ftb(manifest), cf, None);
+        spawn_pack_install(app, paths, inst.clone(), std::path::PathBuf::new(), PackKind::Ftb(manifest), cf, None, extras);
         return Ok(inst);
     }
     if let Some(pid) = project_id.as_deref().filter(|p| technic::is_technic(p)) {
         let (plan, info) = technic::fetch(&paths, pid, version_id.as_deref()).await?;
         let inst = technic::prepare(&paths, &plan, info).await?;
-        spawn_pack_install(app, paths, inst.clone(), std::path::PathBuf::new(), PackKind::Technic(plan), cf, None);
+        spawn_pack_install(app, paths, inst.clone(), std::path::PathBuf::new(), PackKind::Technic(plan), cf, None, extras);
         return Ok(inst);
     }
     let (archive, pack) = match (project_id, file_path) {
@@ -960,7 +1082,7 @@ async fn modpack_install(
         (inst, PackKind::Modrinth(index))
     };
 
-    spawn_pack_install(app, paths, inst.clone(), archive, kind, cf, cleanup);
+    spawn_pack_install(app, paths, inst.clone(), archive, kind, cf, cleanup, extras);
     Ok(inst)
 }
 
@@ -1010,6 +1132,7 @@ fn spawn_pack_install(
     kind: PackKind,
     cf: Option<curseforge::Client>,
     cleanup: Option<std::path::PathBuf>,
+    extras: Option<ShareExtras>,
 ) {
     let app2 = app.clone();
     tokio::spawn(async move {
@@ -1019,6 +1142,7 @@ fn spawn_pack_install(
         let progress: ProgressFn = Arc::new(move |p: InstallProgress| {
             let _ = emitter.emit("install-progress", InstallEvent { instance_id: id.clone(), progress: p });
         });
+        let is_pack = !matches!(kind, PackKind::Plain);
         let result: Result<Vec<curseforge::Blocked>> = async {
             let blocked = match kind {
                 PackKind::Ftb(manifest) => {
@@ -1038,7 +1162,24 @@ fn spawn_pack_install(
                     let cf = cf.as_ref().ok_or_else(|| Error::msg(NEED_CF_KEY))?;
                     curseforge::populate_modpack(cf, &paths, &inst, &archive, &manifest, &progress).await?
                 }
+                PackKind::Plain => vec![],
             };
+            // Note what the pack put down, before anything else changes it,
+            // so the player's own changes can be told apart later.
+            if is_pack {
+                let version = inst.pack.as_ref().and_then(|p| p.version_id.clone());
+                if let Err(e) = launcher::packfiles::record(&paths, &inst.id, version).await {
+                    eprintln!("pack files: {e}");
+                }
+            }
+            if let Some(x) = &extras {
+                if x.has_pack {
+                    launcher::share::finish(&paths, &inst, &x.manifest).await?;
+                }
+                let missing: Vec<_> = launcher::share::downloads(&paths, &inst, &x.manifest).await?.into_iter().filter(|d| !d.path.exists()).collect();
+                launcher::net::download_all(missing, launcher::net::concurrency(), launcher::install::stage(&progress, "Downloading shared mods")).await?;
+                launcher::share::apply_configs(&paths, &inst, &x.manifest).await?;
+            }
             install_inner(&app2, &paths, &mut inst).await?;
             Ok(blocked)
         }
@@ -1831,6 +1972,125 @@ async fn player_lookup(name: String) -> Result<launcher::skins::Player> {
     launcher::skins::lookup(&name).await
 }
 
+/// Whether protected play works here, and how many folders it was given.
+#[tauri::command]
+async fn protection_info(state: State<'_, AppState>) -> Result<launcher::protect::Info> {
+    let settings = settings::load(&state.paths).await?;
+    Ok(launcher::protect::info(&state.paths, &settings.protection_folders))
+}
+
+/// Ask Windows (once) to let protected games see the names in folders like
+/// C:\ and C:\Users, which Java needs. Windows shows its permission prompt.
+#[tauri::command]
+async fn protection_setup(state: State<'_, AppState>, folders: Vec<launcher::protect::ExtraFolder>) -> Result<launcher::protect::Info> {
+    // Every instance's own folders too, so none of them needs asking again.
+    let mut all = folders.clone();
+    for inst in instances::list(&state.paths).await.unwrap_or_default() {
+        all.extend(inst.protection_folders);
+    }
+    launcher::protect::allow_once(&state.paths, &all).await?;
+    Ok(launcher::protect::info(&state.paths, &folders))
+}
+
+/// Whether Settings would protect this instance, and why.
+#[tauri::command]
+async fn protection_reason(state: State<'_, AppState>, id: String) -> Result<Option<String>> {
+    // What Settings alone decides; the instance's own choice is shown by the page.
+    let mut inst = instances::get(&state.paths, &id).await?;
+    inst.protection = None;
+    let settings = settings::load(&state.paths).await?;
+    Ok(launcher::protect::decide(&state.paths, &inst, &settings).await)
+}
+
+/// What happened in this instance's last protected session.
+#[tauri::command]
+async fn protection_report(state: State<'_, AppState>, id: String) -> Result<Option<launcher::protect::Report>> {
+    Ok(launcher::protect::load_report(&state.paths, &id).await)
+}
+
+/// Take back all the folder access protected play was given.
+#[tauri::command]
+async fn protection_reset(state: State<'_, AppState>) -> Result<launcher::protect::Info> {
+    if !state.running.lock().unwrap().is_empty() {
+        return Err(Error::msg("Close the game first."));
+    }
+    launcher::protect::revoke_all(&state.paths).await?;
+    let settings = settings::load(&state.paths).await?;
+    // The Windows-level part needs Windows' permission again; it's only
+    // asked for when there is something to undo.
+    launcher::protect::undo_once(&state.paths).await?;
+    Ok(launcher::protect::info(&state.paths, &settings.protection_folders))
+}
+
+/// What sharing an instance with a friend would send.
+#[tauri::command]
+async fn share_outgoing(state: State<'_, AppState>, id: String) -> Result<launcher::share::Outgoing> {
+    launcher::share::outgoing(&state.paths, &id).await
+}
+
+/// Pack the settings files the player picked into the manifest they'll send.
+#[tauri::command]
+async fn share_with_configs(
+    state: State<'_, AppState>,
+    id: String,
+    mut manifest: launcher::share::Manifest,
+    configs: Vec<String>,
+) -> Result<launcher::share::Manifest> {
+    manifest.configs = launcher::share::bundle(&state.paths, &id, configs).await?;
+    Ok(manifest)
+}
+
+/// A friend's shared instance as Modrinth knows it, for the player to check.
+#[tauri::command]
+async fn share_preview(manifest: launcher::share::Manifest) -> Result<launcher::share::Preview> {
+    launcher::share::preview(&manifest).await
+}
+
+/// Install a friend's shared instance (after the player said yes): their
+/// modpack from its own source if they have one, then the rest from Modrinth.
+#[tauri::command]
+async fn share_install(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mut manifest: launcher::share::Manifest,
+    with_configs: bool,
+) -> Result<Instance> {
+    let paths = state.paths.clone();
+    if !with_configs {
+        manifest.configs = None;
+    }
+    launcher::share::preview(&manifest).await?;
+    if let Some(pack) = manifest.pack.clone() {
+        let extras = ShareExtras { manifest, has_pack: true };
+        return pack_install(app, paths, Some(pack.id), pack.version, None, None, Some(extras)).await;
+    }
+    let inst = launcher::share::create(&paths, &manifest).await?;
+    let cf = cf_client(&paths).await.ok();
+    spawn_pack_install(app, paths, inst.clone(), std::path::PathBuf::new(), PackKind::Plain, cf, None, Some(ShareExtras { manifest, has_pack: false }));
+    Ok(inst)
+}
+
+/// Any player's skin by profile id (friends' heads).
+#[tauri::command]
+async fn player_skin(state: State<'_, AppState>, uuid: String) -> Result<Option<launcher::skins::Skin>> {
+    launcher::skins::get(&state.paths, &uuid, false).await
+}
+
+/// Sign in to friends with one of the signed-in accounts.
+#[tauri::command]
+async fn social_sign_in(state: State<'_, AppState>, id: String) -> Result<launcher::social::Session> {
+    let store = accounts::load(&state.paths).await?;
+    let account = store.accounts.into_iter().find(|a| a.id == id).ok_or_else(|| Error::msg("That account isn't signed in any more."))?;
+    let account = if account.kind == accounts::AccountKind::Microsoft { accounts::ensure_fresh(&state.paths, account).await? } else { account };
+    launcher::social::sign_in(&account).await
+}
+
+/// One call to the friends service with the session from social_sign_in.
+#[tauri::command]
+async fn social_call(token: String, path: String, body: Option<serde_json::Value>) -> Result<serde_json::Value> {
+    launcher::social::call(&token, &path, body).await
+}
+
 /// Show one of the account's capes (None hides the cape).
 #[tauri::command]
 async fn skin_set_cape(state: State<'_, AppState>, id: String, cape_id: Option<String>) -> Result<launcher::skins::Wardrobe> {
@@ -1985,6 +2245,10 @@ fn linux_webview_workarounds() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Started by Peak itself, as administrator, for protected play's one-time setup.
+    if let Some(code) = launcher::protect::admin_helper() {
+        std::process::exit(code);
+    }
     #[cfg(target_os = "linux")]
     linux_webview_workarounds();
     tauri::Builder::default()
@@ -2206,6 +2470,18 @@ pub fn run() {
             skin_use_saved,
             skin_history_remove,
             player_lookup,
+            player_skin,
+            social_sign_in,
+            social_call,
+            share_outgoing,
+            share_with_configs,
+            protection_info,
+            protection_setup,
+            protection_reason,
+            protection_report,
+            protection_reset,
+            share_preview,
+            share_install,
             add_offline_account,
             set_active_account,
             remove_account,

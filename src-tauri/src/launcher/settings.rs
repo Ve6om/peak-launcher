@@ -92,6 +92,18 @@ pub struct Settings {
     /// Extra environment variables for the game, one KEY=value per line.
     pub env_vars: String,
 
+    // Protected play
+    /// "off", "on" (every instance) or "unknown" (only instances with mods
+    /// Peak can't find on Modrinth or CurseForge).
+    pub protection: String,
+    /// Folders protected games may use besides their own.
+    pub protection_folders: Vec<super::protect::ExtraFolder>,
+    /// Protected games may use the internet (servers, sign-in).
+    pub protection_network: bool,
+    /// Protect an instance when a mod from outside Modrinth and CurseForge
+    /// turns up in it (only matters while Settings protects nothing).
+    pub protection_new_mods: bool,
+
     // Network
     pub concurrent_downloads: u32,
     pub connection_timeout: u32,
@@ -147,6 +159,10 @@ impl Default for Settings {
             mangohud: false,
             discrete_gpu: false,
             env_vars: String::new(),
+            protection: "off".into(),
+            protection_folders: Vec::new(),
+            protection_network: true,
+            protection_new_mods: false,
             concurrent_downloads: 24,
             connection_timeout: 30,
             proxy_enabled: false,

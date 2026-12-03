@@ -39,6 +39,12 @@
   import Servers from '$lib/views/Servers.svelte';
   import Browse from '$lib/views/Browse.svelte';
   import Settings from '$lib/views/Settings.svelte';
+  import Friends from '$lib/views/Friends.svelte';
+  import { syncSocial, social } from '$lib/social.svelte';
+  import { playingAt } from '$lib/invite.svelte';
+  import { streaming } from '$lib/privacy.svelte';
+  import { activeAccount } from '$lib/state.svelte';
+  import { untrack } from 'svelte';
   import ConsoleWindow from '$lib/views/ConsoleWindow.svelte';
   import { app, init, toast, errorText, pending } from '$lib/state.svelte';
   import { language } from '$lib/i18n.svelte';
@@ -66,6 +72,14 @@
     const devInspect = app.info?.devBuild && e.shiftKey;
     if (!editable && !selecting && !devInspect) e.preventDefault();
   }
+
+  // Friends: sign in (or out) when the account changes, and tell friends
+  // straight away when a game starts or stops.
+  $effect(() => {
+    if (!app.ready || consoleFor) return;
+    void [social.on, activeAccount()?.id, app.running.join(), JSON.stringify(playingAt), streaming()];
+    untrack(syncSocial);
+  });
 
   let main = $state<HTMLElement>();
   // Scroll back to the top when switching pages.
@@ -104,6 +118,8 @@
               <Browse />
             {:else if app.view === 'servers'}
               <Servers />
+            {:else if app.view === 'friends'}
+              <Friends />
             {:else if app.view === 'accounts'}
               <Accounts />
             {:else if app.view === 'screenshots'}

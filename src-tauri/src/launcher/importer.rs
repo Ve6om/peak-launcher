@@ -6,7 +6,7 @@
 //! modified.
 
 use super::install::{InstallProgress, ProgressFn};
-use super::instances::{self, Instance};
+use super::instances::{self, Instance, PackInfo};
 use super::paths::Paths;
 use crate::error::{Error, Result};
 use chrono::{DateTime, TimeZone, Utc};
@@ -34,6 +34,9 @@ pub struct Candidate {
     pub memory_mb: Option<u32>,
     pub jvm_args: Option<String>,
     pub already_imported: bool,
+    /// The modpack the other launcher installed it from, when it says.
+    #[serde(default)]
+    pub pack: Option<PackInfo>,
 }
 
 fn label(source: &str) -> &'static str {
@@ -91,6 +94,83 @@ fn ini_get(text: &str, key: &str) -> Option<String> {
     })
 }
 
+// ---------------------------------------------------------------- modpack links
+//
+// Launchers note which modpack an instance came from. Keeping that link lets
+// Peak treat the import as that modpack: updates, version changes, and
+// sharing it with a friend as "this pack plus my changes".
+
+fn linked(project_id: String, version_id: Option<String>, name: &str, version_number: Option<String>) -> Option<PackInfo> {
+    let ok = |s: &str| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || ":-_.".contains(c));
+    if !ok(&project_id) || !version_id.as_deref().map(ok).unwrap_or(true) {
+        return None;
+    }
+    Some(PackInfo {
+        name: name.to_string(),
+        version_number: version_number.unwrap_or_default(),
+        project_id: Some(project_id),
+        version_id,
+        ..Default::default()
+    })
+}
+
+/// Number or string ids ("238222" / 238222), zero meaning none.
+fn id_of(v: &Value) -> Option<String> {
+    match v {
+        Value::Number(n) => n.as_u64().filter(|n| *n > 0).map(|n| n.to_string()),
+        Value::String(s) if !s.trim().is_empty() && s.trim() != "0" => Some(s.trim().to_string()),
+        _ => None,
+    }
+}
+
+/// Prism / MultiMC: ManagedPack* keys in instance.cfg.
+pub fn prism_pack(cfg: &str, name: &str) -> Option<PackInfo> {
+    if ini_get(cfg, "ManagedPack").as_deref() != Some("true") {
+        return None;
+    }
+    let id = ini_get(cfg, "ManagedPackID").filter(|s| !s.is_empty())?;
+    let version = ini_get(cfg, "ManagedPackVersionID").filter(|s| !s.is_empty());
+    let pack_name = ini_get(cfg, "ManagedPackName").filter(|s| !s.is_empty()).unwrap_or_else(|| name.to_string());
+    let version_name = ini_get(cfg, "ManagedPackVersionName").filter(|s| !s.is_empty());
+    let project = match ini_get(cfg, "ManagedPackType")?.as_str() {
+        "modrinth" => id,
+        "flame" => format!("{}{id}", super::curseforge::PREFIX),
+        _ => return None,
+    };
+    linked(project, version, &pack_name, version_name)
+}
+
+/// CurseForge app: minecraftinstance.json's projectID / fileID.
+pub fn curseforge_pack(v: &Value) -> Option<PackInfo> {
+    let m = &v["installedModpack"];
+    let id = id_of(&v["projectID"]).or_else(|| id_of(&m["addonID"]))?;
+    let file = id_of(&v["fileID"]).or_else(|| id_of(&m["installedFile"]["id"]));
+    let name = m["name"].as_str().or_else(|| v["name"].as_str()).unwrap_or("Modpack");
+    let version_name = m["installedFile"]["displayName"].as_str().map(String::from);
+    linked(format!("{}{id}", super::curseforge::PREFIX), file, name, version_name)
+}
+
+/// ATLauncher: launcher.modrinthProject / curseForgeProject in instance.json.
+pub fn atlauncher_pack(launcher: &Value) -> Option<PackInfo> {
+    let name = launcher["pack"].as_str().or_else(|| launcher["name"].as_str()).unwrap_or("Modpack");
+    if let Some(id) = id_of(&launcher["modrinthProject"]["id"]) {
+        let v = &launcher["modrinthVersion"];
+        return linked(id, id_of(&v["id"]), name, v["version_number"].as_str().or_else(|| v["versionNumber"].as_str()).map(String::from));
+    }
+    if let Some(id) = id_of(&launcher["curseForgeProject"]["id"]) {
+        let f = &launcher["curseForgeFile"];
+        return linked(format!("{}{id}", super::curseforge::PREFIX), id_of(&f["id"]), name, f["displayName"].as_str().map(String::from));
+    }
+    None
+}
+
+/// Modrinth App: metadata.linked_data in profile.json.
+pub fn modrinth_app_pack(meta: &Value) -> Option<PackInfo> {
+    let l = &meta["linked_data"];
+    let id = id_of(&l["project_id"])?;
+    linked(id, id_of(&l["version_id"]), meta["name"].as_str().unwrap_or("Modpack"), None)
+}
+
 fn inspect_multimc(dir: &Path, source: &str) -> Option<Candidate> {
     let cfg = std::fs::read_to_string(dir.join("instance.cfg")).ok()?;
     let pack = read_json(&dir.join("mmc-pack.json"))?;
@@ -124,6 +204,7 @@ fn inspect_multimc(dir: &Path, source: &str) -> Option<Candidate> {
         memory_mb: if on("OverrideMemory") { ini_get(&cfg, "MaxMemAlloc").and_then(|v| v.parse().ok()) } else { None },
         jvm_args: if on("OverrideJavaArgs") { ini_get(&cfg, "JvmArgs").filter(|v| !v.is_empty()) } else { None },
         already_imported: false,
+        pack: prism_pack(&cfg, &ini_get(&cfg, "name").unwrap_or_default()),
     })
 }
 
@@ -182,6 +263,7 @@ fn inspect_atlauncher(dir: &Path) -> Option<Candidate> {
         memory_mb: launcher["maximumMemory"].as_u64().map(|m| m as u32),
         jvm_args: launcher["javaArguments"].as_str().filter(|s| !s.trim().is_empty()).map(String::from),
         already_imported: false,
+        pack: atlauncher_pack(launcher),
     })
 }
 
@@ -218,6 +300,7 @@ fn inspect_curseforge(dir: &Path) -> Option<Candidate> {
         memory_mb: if v["isMemoryOverride"].as_bool().unwrap_or(false) { v["allocatedMemory"].as_u64().map(|m| m as u32) } else { None },
         jvm_args: v["javaArgsOverride"].as_str().filter(|s| !s.trim().is_empty()).map(String::from),
         already_imported: false,
+        pack: curseforge_pack(&v),
     })
 }
 
@@ -249,6 +332,7 @@ fn inspect_modrinth(dir: &Path) -> Option<Candidate> {
         memory_mb: None,
         jvm_args: None,
         already_imported: false,
+        pack: modrinth_app_pack(meta),
     })
 }
 
@@ -324,6 +408,7 @@ async fn official(latest_release: Option<String>) -> Vec<Candidate> {
                 memory_mb: None,
                 jvm_args: p["javaArgs"].as_str().filter(|s| !s.trim().is_empty()).map(String::from),
                 already_imported: false,
+                pack: None,
             });
         }
     }
@@ -416,6 +501,7 @@ pub async fn create(paths: &Paths, c: &Candidate) -> Result<Instance> {
     inst.memory_mb = c.memory_mb;
     inst.jvm_args = c.jvm_args.clone();
     inst.imported_from = Some(c.path.clone());
+    inst.pack = c.pack.clone();
     inst.notes = format!("Imported from {} ({})", c.source_label, c.path);
     instances::save(paths, &inst).await?;
     Ok(inst)
@@ -587,5 +673,28 @@ mod tests {
         assert!(names.contains(&"options.txt".to_string()));
         assert!(!names.iter().any(|n| n.starts_with("logs")));
         let _ = std::fs::remove_dir_all(src);
+    }
+
+    #[test]
+    fn keeps_modpack_links_from_other_launchers() {
+        let cfg = "[General]\nname=My FO\nManagedPack=true\nManagedPackType=modrinth\nManagedPackID=1KVo5zza\nManagedPackVersionID=abc123\nManagedPackName=Fabulously Optimized\nManagedPackVersionName=6.2.0\n";
+        let p = prism_pack(cfg, "My FO").unwrap();
+        assert_eq!((p.project_id.as_deref(), p.version_id.as_deref(), p.name.as_str(), p.version_number.as_str()), (Some("1KVo5zza"), Some("abc123"), "Fabulously Optimized", "6.2.0"));
+        let flame = prism_pack("ManagedPack=true\nManagedPackType=flame\nManagedPackID=238222\nManagedPackVersionID=5000123\n", "x").unwrap();
+        assert_eq!(flame.project_id.as_deref(), Some("cf:238222"));
+        assert!(prism_pack("ManagedPack=false\nManagedPackType=modrinth\nManagedPackID=x\n", "x").is_none());
+        assert!(prism_pack("ManagedPack=true\nManagedPackType=modrinth\nManagedPackID=../../x\n", "x").is_none());
+
+        let cf: Value = serde_json::from_str(r#"{"name":"ATM","projectID":0,"installedModpack":{"addonID":925200,"name":"All the Mods 10","installedFile":{"id":6000111,"displayName":"ATM10-2.0"}}}"#).unwrap();
+        let p = curseforge_pack(&cf).unwrap();
+        assert_eq!((p.project_id.as_deref(), p.version_id.as_deref(), p.name.as_str()), (Some("cf:925200"), Some("6000111"), "All the Mods 10"));
+        assert!(curseforge_pack(&serde_json::json!({"name": "Custom", "projectID": 0})).is_none());
+
+        let atl = serde_json::json!({"pack": "Cobblemon", "modrinthProject": {"id": "5FFgwNNP"}, "modrinthVersion": {"id": "v9", "version_number": "1.6"}});
+        assert_eq!(atlauncher_pack(&atl).unwrap().project_id.as_deref(), Some("5FFgwNNP"));
+        assert!(atlauncher_pack(&serde_json::json!({"pack": "Own pack"})).is_none());
+
+        let mr = serde_json::json!({"name": "Sky", "linked_data": {"project_id": "abcd1234", "version_id": "ver1"}});
+        assert_eq!(modrinth_app_pack(&mr).unwrap().version_id.as_deref(), Some("ver1"));
     }
 }

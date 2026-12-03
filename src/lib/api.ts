@@ -2,6 +2,12 @@
 // (e.g. `npm run dev` without Tauri) it falls back to an in-memory mock so the
 // interface can be designed and tested without the Rust backend.
 import type {
+  ShareManifest,
+  ShareOutgoing,
+  ProtectionInfo,
+  ProtectionReport,
+  ProtectionFolder,
+  SharePreview,
   SideFilter,
   CrashDiagnosis,
   ModSearch,
@@ -298,6 +304,28 @@ export const api = {
   skinUseSaved: (id: string, skinId: string, model: 'classic' | 'slim') => call<Wardrobe>('skin_use_saved', { id, skinId, model }),
   skinHistoryRemove: (id: string, skinId: string) => call<void>('skin_history_remove', { id, skinId }),
   playerLookup: (name: string) => call<Player>('player_lookup', { name }),
+  /** Any player's skin by profile id (friends' heads). */
+  playerSkin: (uuid: string) => call<Skin | null>('player_skin', { uuid }),
+  /** Sign in to friends with an account. */
+  socialSignIn: (id: string) => call<{ token: string; uuid: string; name: string }>('social_sign_in', { id }),
+  /** One call to the friends service ("state", "heartbeat", "request", ...). */
+  socialCall: <T = unknown>(token: string, path: string, body?: unknown) => call<T>('social_call', { token, path, body: body ?? null }),
+  /** What sharing an instance with a friend would send. */
+  shareOutgoing: (id: string) => call<ShareOutgoing>('share_outgoing', { id }),
+  /** A friend's shared instance, looked up on Modrinth, before installing. */
+  sharePreview: (manifest: ShareManifest) => call<SharePreview>('share_preview', { manifest }),
+  /** Install a friend's shared instance (downloads continue in the background). */
+  shareInstall: (manifest: ShareManifest, withConfigs: boolean) => call<Instance>('share_install', { manifest, withConfigs }),
+  /** Pack the picked settings files into the manifest before sending. */
+  shareWithConfigs: (id: string, manifest: ShareManifest, configs: string[]) => call<ShareManifest>('share_with_configs', { id, manifest, configs }),
+  protectionInfo: () => call<ProtectionInfo>('protection_info'),
+  /** Why this instance would be protected right now (null: it wouldn't). */
+  protectionReason: (id: string) => call<string | null>('protection_reason', { id }),
+  protectionReset: () => call<ProtectionInfo>('protection_reset'),
+  /** What happened in this instance's last protected session. */
+  protectionReport: (id: string) => call<ProtectionReport | null>('protection_report', { id }),
+  /** Ask Windows once for the permission protected play needs (Windows shows a prompt). */
+  protectionSetup: (folders: ProtectionFolder[]) => call<ProtectionInfo>('protection_setup', { folders }),
   /** Set an instance's own logo or banner (null puts the pack's artwork back). */
   instanceSetPicture: (id: string, kind: 'icon' | 'banner', path: string | null) => call<Instance>('instance_set_picture', { id, kind, path }),
   /** Ask the user for a picture. Returns null if cancelled. */
@@ -349,6 +377,8 @@ const mock = (() => {
   const DEFAULT_ARGS =
     '-XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20 -XX:G1ReservePercent=20 -XX:MaxGCPauseMillis=50 -XX:G1HeapRegionSize=32M';
   let mockAutostart = false;
+  let mockProtectionSetUp = false;
+  const mockReports: Record<string, ProtectionReport> = {};
   let mockJava: InstalledJava[] = [
     { id: 'java-runtime-delta', vendor: 'Mojang', label: 'Java 21 (java-runtime-delta)', sizeBytes: 182_000_000 },
     { id: 'jre-legacy', vendor: 'Mojang', label: 'Java 8 (jre-legacy)', sizeBytes: 121_000_000 },
@@ -406,6 +436,10 @@ const mock = (() => {
     mangohud: false,
     discreteGpu: false,
     envVars: '',
+    protection: 'off',
+    protectionFolders: [],
+    protectionNetwork: true,
+    protectionNewMods: false,
     worldBackupsAuto: false,
     worldBackupsKeep: 5,
     enableCommands: false,
@@ -549,6 +583,80 @@ const mock = (() => {
   const popouts: Record<string, Window | null> = {};
 
   /** A simple made-up 64x64 skin for the preview (not a Minecraft asset). */
+  // Friends in the browser preview: made-up players only.
+  const ago = (m: number) => Date.now() - m * 60_000;
+  const social = {
+    me: { uuid: 'f'.repeat(32), name: 'PreviewPlayer', appearOffline: false, hideServer: false },
+    friends: [
+      { uuid: '1'.repeat(32), name: 'PixelFox', since: ago(9000), online: true, lastSeen: ago(0), activity: { playing: true, instance: 'Survival', gameVersion: '1.21.4', pack: null, server: { address: 'play.example.com', name: 'Example SMP' } } },
+      { uuid: '2'.repeat(32), name: 'CraftyCat', since: ago(5000), online: true, lastSeen: ago(0), activity: { playing: true, instance: 'Fabulously Optimized', gameVersion: '1.21.4', pack: { id: '1KVo5zza', name: 'Fabulously Optimized', version: null, versionName: null }, server: null } },
+      { uuid: '3'.repeat(32), name: 'Steve_Builds', since: ago(3000), online: true, lastSeen: ago(0), activity: { playing: false } },
+      { uuid: '4'.repeat(32), name: 'NightOwl42', since: ago(2000), online: false, lastSeen: ago(190), activity: null }
+    ] as Record<string, unknown>[],
+    incoming: [{ uuid: '5'.repeat(32), name: 'RedstoneRiley', at: ago(30) }] as { uuid: string; name: string; at?: number }[],
+    outgoing: [{ uuid: '6'.repeat(32), name: 'BlockyBen', at: ago(120) }] as { uuid: string; name: string; at?: number }[],
+    blocked: [] as { uuid: string; name: string }[],
+    invites: [
+      { uuid: '1'.repeat(32), name: 'PixelFox', at: ago(2), join: { playing: true, instance: 'Survival', gameVersion: '1.21.4', pack: null, server: { address: 'play.example.com', name: 'Example SMP' } }, share: null },
+      { uuid: '2'.repeat(32), name: 'CraftyCat', at: ago(5), join: null, share: { name: 'Crafty’s Fabric', gameVersion: '1.21.4', loader: 'fabric', pack: null, files: 4, configs: 3 } }
+    ] as { uuid: string; [k: string]: unknown }[]
+  };
+  function socialMock(path: string, body: Record<string, unknown>) {
+    const drop = <T extends { uuid: unknown }>(list: T[]) => list.filter((x) => x.uuid !== body.uuid);
+    switch (path) {
+      case 'request': {
+        const name = String(body.name ?? '');
+        if (name.toLowerCase() === 'nobody') throw new Error(`${name} hasn’t used friends in Peak Launcher yet.`);
+        social.outgoing.unshift({ uuid: crypto.randomUUID().replace(/-/g, ''), name, at: Date.now() });
+        break;
+      }
+      case 'accept': {
+        const r = social.incoming.find((x) => x.uuid === body.uuid);
+        social.incoming = drop(social.incoming);
+        if (r) social.friends.push({ uuid: r.uuid, name: r.name, since: Date.now(), online: true, lastSeen: Date.now(), activity: { playing: false } });
+        break;
+      }
+      case 'decline':
+        social.incoming = drop(social.incoming);
+        break;
+      case 'cancel':
+        social.outgoing = drop(social.outgoing);
+        break;
+      case 'remove':
+        social.friends = drop(social.friends as { uuid: string }[]);
+        break;
+      case 'block': {
+        const who = [...(social.friends as { uuid: string; name: string }[]), ...social.incoming].find((x) => x.uuid === body.uuid);
+        social.friends = drop(social.friends as { uuid: string }[]);
+        social.incoming = drop(social.incoming);
+        if (who) social.blocked.push({ uuid: who.uuid, name: who.name });
+        break;
+      }
+      case 'unblock':
+        social.blocked = drop(social.blocked);
+        break;
+      case 'invite':
+        break;
+      case 'dismiss-invite':
+        social.invites = drop(social.invites);
+        break;
+      case 'invite-details':
+        return {
+          join: null,
+          share: { name: 'Crafty’s Fabric', gameVersion: '1.21.4', loader: 'fabric', loaderVersion: '0.16.10', pack: null, files: [{ path: 'mods/sodium.jar', sha1: 'a'.repeat(40) }], configs: { count: 3, bytes: 4350, zip: 'UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==' } }
+        };
+      case 'settings':
+        if (typeof body.appearOffline === 'boolean') social.me.appearOffline = body.appearOffline;
+        if (typeof body.hideServer === 'boolean') social.me.hideServer = body.hideServer;
+        break;
+      case 'logout':
+      case 'offline':
+      case 'delete-account':
+        return { ok: true };
+    }
+    return structuredClone(social);
+  }
+
   function sampleSkin(shirt = '#4b8fd6'): string {
     const c = document.createElement('canvas');
     c.width = c.height = 64;
@@ -687,7 +795,7 @@ const mock = (() => {
         return [...instances].sort((x, y) => (y.lastPlayed ?? '').localeCompare(x.lastPlayed ?? ''));
       case 'loader_versions':
         if (a.loader === 'vanilla') return [];
-        return Array.from({ length: 12 }, (_, i) => ({
+        return Array.from({ length: 13 }, (_, i) => ({
           id: a.loader === 'forge' ? `${a.gameVersion}-47.3.${12 - i}` : a.loader === 'neoforge' ? `21.1.${90 - i}` : `0.16.${12 - i}`,
           stable: i > 0,
           recommended: i === 1
@@ -1324,6 +1432,8 @@ const mock = (() => {
         emit('game-log-reset', { instanceId: a.id });
         emit('game-log', { instanceId: a.id, line: `[Peak] Launching ${inst.name} (${inst.gameVersion})`, stream: 'launcher' } satisfies LogLine & { instanceId: string });
         emit('game-state', { instanceId: a.id, state: 'running', exitCode: null });
+        if (inst.protection === 'on')
+          setTimeout(() => emit('protection-refused', { instanceId: a.id, path: 'C:/Users/PeakPlayer/Documents/Schematics' }), 1500);
         instances = instances.map((i) => (i.id === a.id ? { ...i, lastPlayed: new Date().toISOString() } : i));
         logs.forEach((line, n) =>
           setTimeout(() => emit('game-log', { instanceId: a.id, line, stream: line.includes('WARN') ? 'stderr' : 'stdout' }), 300 * (n + 1))
@@ -1331,6 +1441,10 @@ const mock = (() => {
         return;
       }
       case 'stop_instance':
+        if (instances.find((i) => i.id === a.id)?.protection === 'on') {
+          mockReports[a.id] = { ended: new Date().toISOString(), minutes: 42, offline: true, refused: ['C:/Users/PeakPlayer/Documents/Schematics'] };
+          setTimeout(() => emit('protection-report', { instanceId: a.id, path: '' }), 50);
+        }
         running.delete(a.id);
         emit('game-state', { instanceId: a.id, state: 'stopped', exitCode: 0 });
         return;
@@ -1466,6 +1580,101 @@ const mock = (() => {
         return { skin: { png: sampleSkin('#27ae60'), model: a.model }, capes: [{ id: 'c1', name: 'Migrator', active: false, png: null }] } satisfies Wardrobe;
       case 'skin_history_remove':
         return null;
+      case 'player_skin':
+        return { png: sampleSkin(['#c0392b', '#27ae60', '#8e44ad', '#e67e22', '#16a085'][String(a.uuid).charCodeAt(0) % 5]), model: 'classic' } satisfies Skin;
+      case 'social_sign_in':
+        await sleep(600);
+        return { token: 'preview', uuid: 'f'.repeat(32), name: 'PreviewPlayer' };
+      case 'share_outgoing': {
+        await sleep(500);
+        const inst = instances.find((i) => i.id === a.id)!;
+        const pack = inst.pack?.projectId ? { id: inst.pack.projectId, name: inst.pack.name, version: inst.pack.versionId, versionName: inst.pack.versionNumber } : null;
+        return {
+          manifest: { name: inst.name, gameVersion: inst.gameVersion, loader: inst.loader, loaderVersion: inst.loaderVersion, pack, files: [{ path: 'mods/sodium.jar', sha1: 'a'.repeat(40) }, { path: 'mods/iris.jar', sha1: 'b'.repeat(40) }] },
+          leftOut: ['mods/my-own-mod.jar'],
+          withPack: pack ? 1 : 0,
+          fromModrinth: pack ? 1 : 2,
+          recorded: !!pack,
+          diff: pack ? { added: ['mods/iris.jar', 'mods/my-own-mod.jar'], removed: ['mods/entityculling.jar'] } : null,
+          configs: pack
+            ? [
+                { path: 'config/sodium-options.json', size: 1840, state: 'changed', secret: false },
+                { path: 'config/iris.properties', size: 310, state: 'changed', secret: false },
+                { path: 'config/xaerominimap.txt', size: 6200, state: 'changed', secret: false },
+                { path: 'config/iris-excluded.json', size: 120, state: 'new', secret: false },
+                { path: 'config/modmenu.json', size: 410, state: 'new', secret: false },
+                { path: 'config/discord-integration.toml', size: 2300, state: 'new', secret: true }
+              ]
+            : [
+                { path: 'config/sodium-options.json', size: 1840, state: 'unknown', secret: false },
+                { path: 'config/modmenu.json', size: 410, state: 'unknown', secret: false },
+                { path: 'config/skyblock-helper.json', size: 5200, state: 'unknown', secret: true }
+              ],
+          configsPassedOver: 2
+        } satisfies ShareOutgoing;
+      }
+      case 'protection_info':
+        return { available: true, note: null, folders: 0, needsSetup: !mockProtectionSetUp, setUp: mockProtectionSetUp } satisfies ProtectionInfo;
+      case 'protection_setup':
+        await sleep(900);
+        mockProtectionSetUp = true;
+        return { available: true, note: null, folders: 0, needsSetup: false, setUp: true } satisfies ProtectionInfo;
+      case 'protection_report':
+        return mockReports[a.id] ?? null;
+      case 'protection_reason': {
+        const inst = instances.find((i) => i.id === a.id);
+        // What Settings alone decides (the page shows the instance's own choice).
+        const mode = settings.protection;
+        if (mode === 'on') return 'switched on for every instance';
+        return mode === 'unknown' && inst?.loader !== 'vanilla' ? "2 mods aren't on Modrinth or CurseForge" : null;
+      }
+      case 'protection_reset':
+        await sleep(400);
+        mockProtectionSetUp = false;
+        return { available: true, note: null, folders: 0, needsSetup: true, setUp: false } satisfies ProtectionInfo;
+      case 'share_with_configs': {
+        await sleep(300);
+        const list = a.configs as string[];
+        return { ...(a.manifest as ShareManifest), configs: list.length ? { count: list.length, bytes: list.length * 900, zip: 'UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==' } : null } satisfies ShareManifest;
+      }
+      case 'share_preview': {
+        await sleep(700);
+        const m = a.manifest as ShareManifest;
+        return {
+          name: m.name,
+          gameVersion: m.gameVersion,
+          loader: m.loader,
+          loaderVersion: m.loaderVersion,
+          pack: m.pack,
+          files: [
+            { path: 'mods/fabric-api.jar', title: 'Fabric API', version: '0.119.4+1.21.4', iconUrl: null },
+            { path: 'mods/modmenu.jar', title: 'Mod Menu', version: '13.0.4', iconUrl: null },
+            { path: 'mods/sodium.jar', title: 'Sodium', version: '0.6.13', iconUrl: null }
+          ],
+          skipped: ['mods/my-own-mod.jar'],
+          configs: m.configs
+            ? {
+                files: [
+                  { path: 'config/sodium-options.json', size: 1840 },
+                  { path: 'config/modmenu.json', size: 410 },
+                  { path: 'config/customskinloader/CustomSkinLoader.json', size: 2100 }
+                ],
+                bytes: 4350,
+                links: [{ path: 'config/customskinloader/CustomSkinLoader.json', hosts: ['skins.example.net'] }]
+              }
+            : null
+        } satisfies SharePreview;
+      }
+      case 'share_install': {
+        await sleep(600);
+        const m = a.manifest as ShareManifest;
+        const inst = { ...instances[0], id: crypto.randomUUID(), name: m.name, gameVersion: m.gameVersion, loader: m.loader as Instance['loader'], loaderVersion: m.loaderVersion, pack: null };
+        instances.push(inst);
+        return inst;
+      }
+      case 'social_call':
+        await sleep(150);
+        return socialMock(String(a.path), (a.body ?? {}) as Record<string, unknown>);
       case 'player_lookup': {
         await sleep(500);
         const name = String(a.name ?? '').trim();
