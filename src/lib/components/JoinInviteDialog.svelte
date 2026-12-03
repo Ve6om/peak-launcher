@@ -10,8 +10,18 @@
   import Modal from './Modal.svelte';
   import { invite, inviteListing } from '$lib/invite.svelte';
   import { packMatch, planFor, vanillaChoices, playListing, switchAndJoin } from '$lib/discover.svelte';
+  import { onServer, answerInvite } from '$lib/social.svelte';
 
   const i = $derived(invite.current!);
+  // Already in a game on this server: nothing to do.
+  const here = $derived(onServer(i.address));
+  const subtitle = $derived(
+    i.from?.invited
+      ? t('{friend} invited you to play on {address}', { friend: i.from.name, address: shownAddress(i.address) })
+      : i.from
+        ? t('{friend} is playing on {address}', { friend: i.from.name, address: shownAddress(i.address) })
+        : t('A friend invited you to play on {address}', { address: shownAddress(i.address) })
+  );
   const l = $derived(inviteListing(i));
   const match = $derived(packMatch(l));
   const plan = $derived(planFor(l));
@@ -26,8 +36,14 @@
     invite.current = null;
   }
 
+  /** Joining from an invite (or already being there) is a yes. */
+  function accepted() {
+    if (i.from?.invited && i.from.uuid) void answerInvite(i.from.uuid, 'accepted');
+  }
+
   async function play() {
     busy = true;
+    accepted();
     const listing = l;
     const p = plan;
     close();
@@ -37,7 +53,7 @@
   }
 </script>
 
-<Modal title={t('Join {name}', { name: i.name })} subtitle={t('A friend invited you to play on {address}', { address: shownAddress(i.address) })} width={500} onclose={close}>
+<Modal title={t('Join {name}', { name: i.name })} {subtitle} width={500} onclose={close}>
   <div class="what">
     <Server size={16} />
     {#if l.pack}
@@ -49,7 +65,11 @@
     {/if}
   </div>
 
-  {#if l.pack}
+  {#if here}
+    <p class="plan">
+      {i.from ? t('You’re already on this server, so you’re playing with {friend}.', { friend: i.from.name }) : t('You’re already on this server.')}
+    </p>
+  {:else if l.pack}
     <p class="plan">
       {#if !match}
         {t('Peak installs the pack first (you can watch it on the instance), then joins.')}
@@ -75,10 +95,14 @@
   {/if}
 
   <div class="actions">
+    {#if here}
+      <button class="btn primary" onclick={() => (accepted(), close())}>{t('Close')}</button>
+    {:else}
     <button class="btn ghost" onclick={close}>{t('Not now')}</button>
     <button class="btn primary" disabled={busy || (!l.pack && !chosen)} onclick={play}>
       {#if l.pack && !match}<Download size={15} /> {t('Install and join')}{:else if plan.kind === 'switch'}<ArrowDownUp size={15} /> {t('Switch and join')}{:else}<Play size={15} /> {t('Join')}{/if}
     </button>
+    {/if}
   </div>
 </Modal>
 

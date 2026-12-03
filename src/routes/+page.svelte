@@ -18,6 +18,7 @@
   import CrashDialog from '$lib/components/CrashDialog.svelte';
   import ModSearchDialog from '$lib/components/ModSearchDialog.svelte';
   import GroupDialog from '$lib/components/GroupDialog.svelte';
+  import ShareWithFriendDialog from '$lib/components/ShareWithFriendDialog.svelte';
   import JoinInviteDialog from '$lib/components/JoinInviteDialog.svelte';
   import { invite } from '$lib/invite.svelte';
   import JavaChoicePrompt from '$lib/components/JavaChoicePrompt.svelte';
@@ -159,6 +160,9 @@
 {/if}
 {#if invite.current}
   <JoinInviteDialog />
+{/if}
+{#if app.sharing}
+  <ShareWithFriendDialog inst={app.sharing} onclose={() => (app.sharing = null)} />
 {/if}
 {#if app.grouping}
   <GroupDialog inst={app.grouping} onclose={() => (app.grouping = null)} />

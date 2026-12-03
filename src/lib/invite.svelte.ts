@@ -18,6 +18,8 @@ export interface JoinInvite {
   packName: string | null;
   version: string | null;
   versionName: string | null;
+  /** A friend in Peak: joining them from the list, or an invite they sent. Unset for invite links. */
+  from?: { name: string; invited: boolean; uuid?: string } | null;
 }
 
 /** The invite open in the "join a friend" dialog. */

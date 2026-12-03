@@ -8,7 +8,7 @@
   import ProjectIcon from './ProjectIcon.svelte';
   import { api } from '$lib/api';
   import { go, toast, errorText, refreshInstances } from '$lib/state.svelte';
-  import { sharedOpen, inviteDetails, dismissInvite } from '$lib/social.svelte';
+  import { sharedOpen, inviteDetails, answerInvite } from '$lib/social.svelte';
   import type { ShareManifest, SharePreview } from '$lib/types';
 
   const inv = $derived(sharedOpen.invite!);
@@ -49,7 +49,7 @@
       const inst = await api.shareInstall(manifest, useConfigs && !!preview?.configs);
       await refreshInstances();
       toast(t('Installing {name}…', { name: inst.name }));
-      void dismissInvite(inv.uuid);
+      void answerInvite(inv.uuid, 'accepted');
       close();
       go('instance', inst.id);
     } catch (e) {

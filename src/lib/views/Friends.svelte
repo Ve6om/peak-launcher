@@ -5,11 +5,11 @@
   import { UserPlus, UsersRound, Check, X, Ban, UserMinus, LogIn, RefreshCw, Gamepad2, Clock, ShieldCheck, Send, Server, Package } from '@lucide/svelte';
   import InviteFriendDialog from '$lib/components/InviteFriendDialog.svelte';
   import SharedInstanceDialog from '$lib/components/SharedInstanceDialog.svelte';
-  import { app, go, activeAccount } from '$lib/state.svelte';
+  import { app, go, activeAccount, toast } from '$lib/state.svelte';
   import { streaming, shownAddress } from '$lib/privacy.svelte';
   import SkinHead from '$lib/components/SkinHead.svelte';
   import Switch from '$lib/components/Switch.svelte';
-  import { social, setFriendsOn, deleteFriendsData, retrySocial, socialAction, joinFriend, friendSkins, loadFriendSkin, joinInvite, dismissInvite, sharedOpen, type Friend } from '$lib/social.svelte';
+  import { social, setFriendsOn, deleteFriendsData, retrySocial, socialAction, joinFriend, onServer, friendSkins, loadFriendSkin, joinInvite, answerInvite, cancelInvite, inviteExpires, sentTo, sharedOpen, type Friend, type FriendInvite, type SentInvite } from '$lib/social.svelte';
 
   let name = $state('');
   let adding = $state(false);
@@ -22,7 +22,7 @@
   const account = $derived(activeAccount());
 
   $effect(() => {
-    for (const p of [...(data?.friends ?? []), ...(data?.incoming ?? []), ...(data?.invites ?? [])]) loadFriendSkin(p.uuid);
+    for (const p of [...(data?.friends ?? []), ...(data?.incoming ?? []), ...(data?.invites ?? []), ...(data?.sent ?? [])]) loadFriendSkin(p.uuid);
   });
 
   async function add() {
@@ -56,6 +56,38 @@
     deleting = false;
     await deleteFriendsData();
   }
+
+  // Times on invites ("3 h left", "5 min ago") move on while the page is open.
+  let now = $state(Date.now());
+  $effect(() => {
+    const id = setInterval(() => (now = Date.now()), 30_000);
+    return () => clearInterval(id);
+  });
+
+  function left(at: number): string {
+    const m = Math.max(1, Math.round((inviteExpires(at) - now) / 60_000));
+    return m < 60 ? t('{n} min left', { n: m }) : t('{n} h left', { n: Math.round(m / 60) });
+  }
+
+  function since(at: number): string {
+    const m = Math.round((now - at) / 60_000);
+    if (m < 1) return t('Just now');
+    return m < 60 ? t('{n} min ago', { n: m }) : t('{n} h ago', { n: Math.round(m / 60) });
+  }
+
+  const serverLabel = (inv: FriendInvite) => (inv.join?.server ? (streaming() ? shownAddress(inv.join.server.address) : inv.join.server.name || inv.join.server.address) : '');
+
+  /** What a sent invite asks for, in a few words. */
+  function sentWhat(inv: SentInvite): string {
+    return [inv.join?.server ? t('Join {server}', { server: serverLabel(inv) }) : '', inv.share ? t('A copy of {name}', { name: inv.share.name }) : ''].filter(Boolean).join(' + ');
+  }
+
+  const STATUS: Record<SentInvite['status'], () => string> = {
+    waiting: () => t('Waiting for an answer'),
+    accepted: () => t('Accepted'),
+    declined: () => t('Declined'),
+    seen: () => t('Seen')
+  };
 
   const loaderName = (l: string) => ({ vanilla: 'Vanilla', fabric: 'Fabric', quilt: 'Quilt', forge: 'Forge', neoforge: 'NeoForge' })[l] ?? l;
 
@@ -144,13 +176,15 @@
               <SkinHead accountId={null} name={inv.name} png={friendSkins[inv.uuid] ?? null} size={38} />
               <div class="text">
                 <b>{inv.name}</b>
-                <span>
-                  {#if inv.join?.server}
-                    <Server size={12} /> {t('Wants you to join {server}', { server: streaming() ? shownAddress(inv.join.server.address) : inv.join.server.name })}
-                  {:else if inv.share}
+                {#if inv.join?.server}
+                  <span><Server size={12} /> {t('Wants you to join {server}', { server: serverLabel(inv) })}</span>
+                {/if}
+                {#if inv.share}
+                  <span>
                     <Package size={12} /> {t('Shared {name}', { name: inv.share.name })} · {loaderName(inv.share.loader)} {inv.share.gameVersion} · {inv.share.files === 1 ? t('1 file') : t('{n} files', { n: inv.share.files })}{#if inv.share.configs}{' · '}{t('with settings')}{/if}
-                  {/if}
-                </span>
+                  </span>
+                {/if}
+                <span class="when"><Clock size={11} /> {since(inv.at)} · {left(inv.at)}</span>
               </div>
               {#if inv.join?.server}
                 <button class="btn primary" onclick={() => joinInvite(inv)}>{t('Join')}</button>
@@ -158,7 +192,37 @@
               {#if inv.share}
                 <button class="btn" class:primary={!inv.join?.server} onclick={() => (sharedOpen.invite = inv)}>{t('See instance')}</button>
               {/if}
-              <button class="btn ghost icon" title={t('Dismiss')} aria-label={t('Dismiss')} onclick={() => dismissInvite(inv.uuid)}><X size={15} /></button>
+              <button class="btn" onclick={() => answerInvite(inv.uuid, 'declined')}>{t('Decline')}</button>
+            </div>
+          {/each}
+        </div>
+      </section>
+    {/if}
+
+    {#if data.sent?.length}
+      <section>
+        <span class="label">{t('Sent invites')}</span>
+        <div class="list">
+          {#each data.sent as inv (inv.uuid + inv.at)}
+            <div class="row glass invite sent">
+              <SkinHead accountId={null} name={inv.name} png={friendSkins[inv.uuid] ?? null} size={34} />
+              <div class="text">
+                <b>{inv.name}</b>
+                <span>
+                  {#if inv.join?.server}<Server size={12} />{:else}<Package size={12} />{/if}
+                  {sentWhat(inv)}
+                </span>
+              </div>
+              <span class="state {inv.status}" title={inv.status === 'waiting' ? left(inv.at) : ''}>
+                {#if inv.status === 'accepted'}<Check size={13} />{:else if inv.status === 'declined'}<X size={13} />{:else if inv.status === 'waiting'}<Clock size={13} />{/if}
+                {STATUS[inv.status]()}
+                <small>{since(inv.answeredAt ?? inv.at)}</small>
+              </span>
+              {#if inv.status === 'waiting'}
+                <button class="btn ghost" onclick={() => cancelInvite(inv.uuid)}>{t('Cancel')}</button>
+              {:else}
+                <button class="btn ghost icon" title={t('Clear')} aria-label={t('Clear')} onclick={() => cancelInvite(inv.uuid)}><X size={15} /></button>
+              {/if}
             </div>
           {/each}
         </div>
@@ -250,7 +314,7 @@
 </div>
 
 {#if inviting}
-  <InviteFriendDialog friend={inviting} onclose={() => (inviting = null)} />
+  <InviteFriendDialog friend={inviting} instance={app.running[0] ?? null} onclose={() => (inviting = null)} />
 {/if}
 
 {#if sharedOpen.invite}
@@ -264,16 +328,32 @@
       <span class="dot" class:on={f.online} class:playing={f.activity?.playing}></span>
     </span>
     <div class="text">
-      <b>{f.name}</b>
+      <b>{f.name}{#if sentTo(f.uuid)}<em class="tag">{t('Invited')}</em>{/if}</b>
       <span>
         {#if f.activity?.playing}<Gamepad2 size={12} />{/if}
         {status(f)}
       </span>
     </div>
     {#if f.online && f.activity?.server}
-      <button class="btn primary" onclick={() => joinFriend(f)}>{t('Join')}</button>
+      {#if onServer(f.activity.server.address)}
+        <span class="together">{t('Playing together')}</span>
+      {:else}
+        <button class="btn primary" onclick={() => joinFriend(f)}>{t('Join')}</button>
+      {/if}
     {/if}
-    <button class="btn ghost icon" title={t('Invite')} aria-label={t('Invite')} onclick={() => (inviting = { uuid: f.uuid, name: f.name })}><Send size={15} /></button>
+    <!-- Inviting is about the game you're in. Not playing: greyed out (still
+         clickable, so it can say why), and sharing lives on each instance. -->
+    <button
+      class="btn ghost icon"
+      class:sent={!!sentTo(f.uuid)}
+      class:dim={!app.running.length}
+      aria-disabled={!app.running.length}
+      title={!app.running.length ? t('Start an instance to invite') : sentTo(f.uuid) ? t('Invite again') : t('Invite')}
+      aria-label={t('Invite')}
+      onclick={() => {
+        if (!app.running.length) toast(t('Start an instance to invite {name}. To share one without playing, right-click it and choose Share with a friend.', { name: f.name }));
+        else inviting = { uuid: f.uuid, name: f.name };
+      }}><Send size={15} /></button>
     <button class="btn ghost icon" class:warn={confirming?.uuid === f.uuid && confirming.kind === 'remove'} title={confirming?.uuid === f.uuid && confirming.kind === 'remove' ? t('Click again to remove') : t('Remove friend')} aria-label={t('Remove friend')} onclick={() => confirm(f.uuid, 'remove')}><UserMinus size={15} /></button>
     <button class="btn ghost icon" class:warn={confirming?.uuid === f.uuid && confirming.kind === 'block'} title={confirming?.uuid === f.uuid && confirming.kind === 'block' ? t('Click again to block') : t('Block')} aria-label={t('Block')} onclick={() => confirm(f.uuid, 'block')}><Ban size={15} /></button>
   </div>
@@ -400,6 +480,56 @@
     align-items: center;
     gap: 12px;
     padding: 10px 12px 10px 14px;
+  }
+  .invite .text {
+    gap: 2px;
+  }
+  .when {
+    font-size: 11.5px;
+    color: var(--faint);
+  }
+  .state {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+    font-weight: 560;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .state small {
+    font-weight: 400;
+    color: var(--faint);
+  }
+  .state.accepted {
+    color: var(--accent);
+  }
+  .state.declined {
+    color: #fca5a5;
+  }
+  .tag {
+    font-style: normal;
+    margin-left: 8px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    vertical-align: 1px;
+  }
+  .icon.dim {
+    opacity: 0.4;
+  }
+  .icon.sent {
+    color: var(--accent);
+  }
+  .together {
+    font-size: 12.5px;
+    font-weight: 560;
+    color: var(--accent);
+    padding: 0 6px;
+    white-space: nowrap;
   }
   .row.small {
     padding: 6px 10px 6px 16px;
