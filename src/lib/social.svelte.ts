@@ -183,7 +183,8 @@ async function signIn() {
     await heartbeat();
   } catch (e) {
     social.status = 'error';
-    social.error = errorText(e);
+    const text = errorText(e);
+    social.error = text === 'signed-out' ? t('Minecraft didn’t confirm this account. Try again.') : text;
   }
 }
 

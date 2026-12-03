@@ -630,6 +630,7 @@
   "Microsoft account": "Аккаунт Microsoft",
   "Microsoft sign-in isn't configured in this build.": "Вход через Microsoft не настроен в этой сборке программы.",
   "Microsoft sign-in needs a client ID first (see the note below).": "Для входа через Microsoft сначала нужен ID клиента (см. примечание ниже).",
+  "Minecraft didn’t confirm this account. Try again.": "Minecraft не подтвердил этот аккаунт. Попробуй ещё раз.",
   "Minecraft is still running": "Minecraft всё ещё запущен",
   "Minecraft runs on Java, and Java needs to see the names of the folders on the way to the game, like C:\\ and C:\\Users. Only Windows can allow that, so it asks you once. Protected games still can't open anything in those folders.": "Minecraft работает на Java, а Java нужно видеть имена папок на пути к игре, например C:\\ и C:\\Users. Разрешить это может только Windows, поэтому она спросит один раз. Защищённые игры всё равно не смогут ничего открыть в этих папках.",
   "Minecraft runs on Java. Peak downloads the right version for each game; pick whose.": "Minecraft работает на Java. Peak скачивает нужную версию для каждой игры; выберите, чью.",

@@ -630,6 +630,7 @@
   "Microsoft account": "Microsoft 账户",
   "Microsoft sign-in isn't configured in this build.": "此版本未配置 Microsoft 登录。",
   "Microsoft sign-in needs a client ID first (see the note below).": "Microsoft 登录需要先设置客户端 ID（见下方说明）。",
+  "Minecraft didn’t confirm this account. Try again.": "Minecraft 没有确认这个账户。请再试一次。",
   "Minecraft is still running": "Minecraft 仍在运行",
   "Minecraft runs on Java, and Java needs to see the names of the folders on the way to the game, like C:\\ and C:\\Users. Only Windows can allow that, so it asks you once. Protected games still can't open anything in those folders.": "Minecraft 运行在 Java 上，而 Java 需要看到通往游戏途中的文件夹名称，例如 C:\\ 和 C:\\Users。只有 Windows 能允许这一点，所以它会询问你一次。受保护的游戏仍然无法打开这些文件夹中的任何内容。",
   "Minecraft runs on Java. Peak downloads the right version for each game; pick whose.": "Minecraft 运行在 Java 上。Peak 会为每个游戏下载合适的版本；选择用谁的。",
