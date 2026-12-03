@@ -7,11 +7,14 @@
   import Row from './Row.svelte';
   import Switch from './Switch.svelte';
   import SharedSwitches from './SharedSwitches.svelte';
+  import ProtectionFolders from './ProtectionFolders.svelte';
+  import ProtectionLevelPicker from './ProtectionLevelPicker.svelte';
   import GameDefaults from './GameDefaults.svelte';
   import JavaPicker from './JavaPicker.svelte';
   import JvmPresetPicker from './JvmPresetPicker.svelte';
   import OptimizeDialog from './OptimizeDialog.svelte';
   import { Sparkles } from '@lucide/svelte';
+  import { SECTION_ICONS } from '$lib/sectionIcons';
   import PackVersionPanel from './PackVersionPanel.svelte';
   import InstanceArt from './InstanceArt.svelte';
   import { instanceIcon, instanceBanner } from '$lib/instanceImages';
@@ -46,6 +49,51 @@
     });
   }
   const dirty = $derived(editable(d) !== editable(inst));
+
+  // What Settings alone would do for this instance (a reason when it protects it).
+  let protectWhy = $state<string | null>(null);
+  $effect(() => {
+    const id = inst.id;
+    void g.protection;
+    api.protectionReason(id).then((why) => (protectWhy = why)).catch(() => (protectWhy = null));
+  });
+  // One section at a time, picked from the side menu (like Settings).
+  const sections = $derived([
+    'General',
+    ...(app.info ? ['Protected play'] : []),
+    ...(inst.pack ? ['Modpack'] : []),
+    'Game & mod loader',
+    'Java & memory',
+    'Default game settings',
+    'Shared packs',
+    'Launch',
+    'Commands',
+    ...(app.info?.os === 'linux' ? ['Advanced'] : [])
+  ]);
+  const SECTION_KEY = 'peak-instance-settings-tab';
+  let picked = $state(untrack(() => app.instanceSection) ?? (() => {
+    try {
+      return localStorage.getItem(SECTION_KEY) ?? 'General';
+    } catch {
+      return 'General';
+    }
+  })());
+  // Asked for from elsewhere (the shield on the instance page).
+  $effect(() => {
+    if (app.instanceSection) {
+      picked = app.instanceSection;
+      app.instanceSection = null;
+    }
+  });
+  const current = $derived(sections.includes(picked) ? picked : 'General');
+  function jump(name: string) {
+    picked = name;
+    try {
+      localStorage.setItem(SECTION_KEY, name);
+    } catch {
+      // Not remembered; fine.
+    }
+  }
   const maxMem = $derived(Math.max(4096, Math.floor((app.info?.totalMemoryMb ?? 16384) / 512) * 512));
 
   // ---- data for pickers ----
@@ -84,7 +132,12 @@
     api.loaderVersions(l, v).then((list) => {
       if (my !== req) return;
       loaderVersions = list;
-      if (!d.loaderVersion || !list.some((x) => x.id === d.loaderVersion)) {
+      // The instance's own version stays picked even when the list doesn't
+      // have it (a modpack's pick, or an old build): only a new loader or
+      // Minecraft version needs a fresh choice.
+      const saved = untrack(() => inst);
+      const own = l === saved.loader && v === saved.gameVersion && d.loaderVersion && d.loaderVersion === saved.loaderVersion;
+      if (!own && (!d.loaderVersion || !list.some((x) => x.id === d.loaderVersion))) {
         d.loaderVersion = (list.find((x) => x.recommended) ?? list[0])?.id ?? null;
       }
     });
@@ -162,8 +215,15 @@
   const versionChanged = $derived(inst.loader !== d.loader || inst.gameVersion !== d.gameVersion || inst.loaderVersion !== d.loaderVersion);
 </script>
 
+<div class="layout">
+  <nav class="toc" aria-label={t('Instance settings')}>
+    {#each sections as sec (sec)}
+      {@const Icon = SECTION_ICONS[sec]}
+        <button class:active={current === sec} onclick={() => jump(sec)}>{#if Icon}<Icon size={15} />{/if}{t(sec)}</button>
+    {/each}
+  </nav>
 <div class="settings">
-  <section class="panel glass">
+  <section class="panel glass" hidden={current !== 'General'}>
     <h3>{t('General')}</h3>
     <div class="rows">
       <Row title={t('Name')} desc={t('Shown in your library')}>
@@ -190,10 +250,12 @@
   </section>
 
   {#if inst.pack}
-    <PackVersionPanel {inst} onchanged={(i) => (d = clone(i))} />
+    <div class="pack" hidden={current !== 'Modpack'}>
+      <PackVersionPanel {inst} onchanged={(i) => (d = clone(i))} />
+    </div>
   {/if}
 
-  <section class="panel glass">
+  <section class="panel glass" hidden={current !== 'Game & mod loader'}>
     <h3>{t('Game & mod loader')}</h3>
     <div class="rows">
       <Row title={t('Minecraft version')}>
@@ -207,12 +269,15 @@
         </div>
       </Row>
       {#if d.loader !== 'vanilla'}
-        <Row title="{loaderLabel(d.loader)} version">
+        <Row title={t('{loader} version', { loader: loaderLabel(d.loader) })}>
           {#if loaderVersions.length}
             <Select
               bind:value={d.loaderVersion}
               ariaLabel={t('Loader version')}
-              options={loaderVersions.map((v) => ({ value: v.id, label: v.id, hint: v.recommended ? 'recommended' : v.stable ? undefined : 'beta' }))}
+              options={[
+                ...(d.loaderVersion && !loaderVersions.some((v) => v.id === d.loaderVersion) ? [{ value: d.loaderVersion, label: d.loaderVersion, hint: undefined }] : []),
+                ...loaderVersions.map((v) => ({ value: v.id, label: v.id, hint: v.recommended ? 'recommended' : v.stable ? undefined : 'beta' }))
+              ]}
             />
           {:else}
             <span class="hint warn">{t('Not available for Minecraft {gameVersion}', { gameVersion: d.gameVersion })}</span>
@@ -225,7 +290,7 @@
     </div>
   </section>
 
-  <section class="panel glass">
+  <section class="panel glass" hidden={current !== 'Java & memory'}>
     <div class="head">
       <h3>{t('Java & memory')}</h3>
       <button class="btn small" onclick={() => (optimizing = true)} title={t('Pick memory, flags and Java for this instance')}>
@@ -322,7 +387,7 @@
     </div>
   </section>
 
-  <section class="panel glass">
+  <section class="panel glass" hidden={current !== 'Default game settings'}>
     <h3>{t('Default game settings')}</h3>
     <p class="shared-note">
       {t('Switched on, this instance gets your default keybinds and settings every time it starts. Changes you make while playing aren\'t saved back, so the defaults stay as they are.')}
@@ -331,13 +396,13 @@
     <SharedSwitches show="defaults" bind:value={() => d.shared ?? NO_SHARING, (v) => (d.shared = v)} />
   </section>
 
-  <section class="panel glass">
+  <section class="panel glass" hidden={current !== 'Shared packs'}>
     <h3>{t('Shared packs')}</h3>
     <p class="shared-note">{t('Resource and shader packs kept the same in every instance that shares them.')}</p>
     <SharedSwitches show="packs" bind:value={() => d.shared ?? NO_SHARING, (v) => (d.shared = v)} />
   </section>
 
-  <section class="panel glass">
+  <section class="panel glass" hidden={current !== 'Launch'}>
     <h3>{t('Launch')}</h3>
     <div class="rows">
       <Row title={t('Account')} desc={t('Play this instance with a specific account')}>
@@ -396,7 +461,31 @@
     </div>
   </section>
 
-  <section class="panel glass">
+  {#if app.info}
+    <section class="panel glass" hidden={current !== 'Protected play'}>
+      <h3>{t('Protected play')}</h3>
+      <p class="sub">{t('Choose how much of your computer this instance\'s mods can reach. Protected games only see their own folder and the game files, so a bad mod can\'t read your files or saved logins.')}</p>
+      <ProtectionLevelPicker
+        bind:protection={d.protection}
+        bind:network={d.protectionNetwork}
+        settings={g}
+        settingsWhy={protectWhy}
+        name={shownName(d.name)}
+      />
+      {#if d.protection == null && protectWhy}
+        <p class="why">{t('Settings protects it because {why}.', { why: protectWhy })}</p>
+      {/if}
+      <h4 class="minor">{t('Folders for this instance')}</h4>
+      <p class="sub">
+        {(g.protectionFolders?.length ?? 0) > 0
+          ? t('Added to the {n} folders in Settings that every protected instance may use.', { n: g.protectionFolders.length })
+          : t('A mod that needs a folder outside the instance, like schematics or recordings, can use the folders you add here.')}
+      </p>
+      <ProtectionFolders bind:folders={() => d.protectionFolders ?? [], (v) => (d.protectionFolders = v)} />
+    </section>
+  {/if}
+
+  <section class="panel glass" hidden={current !== 'Commands'}>
     <h3>{t('Commands')}</h3>
     <p class="sub">{t('Run your own commands around the game. Available:')} <code>$INST_NAME</code> <code>$INST_ID</code> <code>$INST_DIR</code> <code>$INST_MC_DIR</code> <code>$INST_JAVA</code></p>
     <div class="rows">
@@ -430,7 +519,7 @@
   </section>
 
   {#if app.info?.os === 'linux'}
-    <section class="panel glass">
+    <section class="panel glass" hidden={current !== 'Advanced'}>
       <h3>{t('Advanced')}</h3>
       <div class="rows">
         <Row title={t('Use system GLFW')} desc={t('Use your distro\'s GLFW instead of Minecraft\'s (Wayland, ARM)')} override={d.useSystemGlfw !== null} onoverride={(on) => (d.useSystemGlfw = on ? true : null)} globalHint={g.useSystemGlfw ? 'on' : 'off'}>
@@ -452,6 +541,7 @@
     </section>
   {/if}
 </div>
+</div>
 
 {#if optimizing}
   <OptimizeDialog {inst} onapply={applyTuning} onclose={() => (optimizing = false)} />
@@ -465,7 +555,17 @@
   </div>
 {/if}
 
+
 <style>
+  .why {
+    margin: 2px 0 0;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .minor {
+    margin: 20px 0 4px;
+    font-size: 13.5px;
+  }
   .shared-note {
     margin: -4px 0 10px;
     font-size: 12.5px;
@@ -511,11 +611,56 @@
     width: 120px;
     height: 40px;
   }
+  .layout {
+    display: grid;
+    grid-template-columns: 196px 1fr;
+    gap: 22px;
+    align-items: start;
+  }
+  .toc {
+    position: sticky;
+    top: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .toc button {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    text-align: left;
+    height: 34px;
+    padding: 0 12px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 540;
+    color: var(--muted);
+  }
+  .toc button:hover {
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.04);
+  }
+  .toc button.active {
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.07);
+  }
+  .toc button :global(svg) {
+    flex: none;
+    opacity: 0.75;
+  }
+  .toc button.active :global(svg) {
+    opacity: 1;
+    color: var(--accent);
+  }
   .settings {
     display: flex;
     flex-direction: column;
     gap: 16px;
+    min-width: 0;
     padding-bottom: 70px;
+  }
+  .settings > [hidden] {
+    display: none !important;
   }
   .val {
     width: 60px;

@@ -33,6 +33,9 @@ pub mod serversdat;
 pub mod screenshots;
 pub mod serverpack;
 pub mod settings;
+pub mod share;
+pub mod packfiles;
+pub mod protect;
 pub mod shared;
 pub mod shortcut;
 pub mod storage;
@@ -42,6 +45,7 @@ pub mod bisect;
 pub mod crash;
 pub mod undo;
 pub mod skins;
+pub mod social;
 pub mod versions;
 pub mod worlds;
 

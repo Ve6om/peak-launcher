@@ -14,11 +14,14 @@ use crate::error::{Error, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+#[derive(Clone)]
 pub struct LaunchPlan {
     /// What actually gets executed (java, or a wrapper / gamemoderun).
     pub program: String,
     pub args: Vec<String>,
     pub java: PathBuf,
+    /// The arguments for Java itself, without any wrapper in front.
+    pub java_args: Vec<String>,
     pub game_dir: PathBuf,
     pub pre_launch: Option<String>,
     pub post_exit: Option<String>,
@@ -399,6 +402,7 @@ pub async fn plan(
             }
         }
     }
+    let java_args = args.clone();
     let (program, args) = if prefix.is_empty() {
         (s(&java), args)
     } else {
@@ -413,6 +417,7 @@ pub async fn plan(
         program,
         args,
         java,
+        java_args,
         game_dir,
         pre_launch: cmd(&fx.pre_launch),
         post_exit: cmd(&fx.post_exit),

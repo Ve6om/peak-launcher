@@ -493,7 +493,7 @@ async fn identify(hashes: &[String]) -> Result<HashMap<String, Meta>> {
         .collect())
 }
 
-async fn projects_by_id(ids: &[&String]) -> Result<HashMap<String, Project>> {
+pub(crate) async fn projects_by_id(ids: &[&String]) -> Result<HashMap<String, Project>> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }

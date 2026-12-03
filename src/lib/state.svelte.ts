@@ -102,10 +102,16 @@ export const app = $state({
   deleting: null as Instance | null,
   /** Tab to show when an instance page opens. */
   instanceTab: 'overview' as 'overview' | 'content' | 'worlds' | 'servers' | 'settings' | 'console',
+  /** Section of an instance's Settings tab to open next (null: the last one used). */
+  instanceSection: null as string | null,
   /** Browse page target. */
   browse: { instanceId: null as string | null, kind: 'mod' as BrowseKind, source: 'modrinth' as Source },
   /** Modpack files whose authors block launcher downloads, per instance. */
-  blocked: {} as Record<string, BlockedFile[]>
+  blocked: {} as Record<string, BlockedFile[]>,
+  /** Folders a protected game was refused, per instance (offered on its page). */
+  refused: {} as Record<string, string[]>,
+  /** Bumped when an instance's protected-session report changes. */
+  reportTick: {} as Record<string, number>
 });
 
 /** Open the Browse page for an instance and content type. */
@@ -118,6 +124,12 @@ export function browseFor(instanceId: string | null, kind: BrowseKind = 'mod') {
 // ---- closing the launcher ----
 
 let allowClose = false;
+
+// Things to finish before Peak closes (each gets a moment, not forever).
+const beforeQuit: (() => Promise<unknown>)[] = [];
+export function onQuit(fn: () => Promise<unknown>) {
+  beforeQuit.push(fn);
+}
 
 /** Close the launcher, asking first if a game is still running. */
 export async function requestClose() {
@@ -135,6 +147,7 @@ export async function quitApp(stopGames: boolean) {
   }
   allowClose = true;
   app.closePrompt = false;
+  await Promise.race([Promise.allSettled(beforeQuit.map((fn) => fn())), new Promise((r) => setTimeout(r, 1500))]);
   if (isTauri) {
     const { getCurrentWindow } = await import('@tauri-apps/api/window');
     await getCurrentWindow().destroy();
@@ -461,6 +474,18 @@ export async function init() {
       setTimeout(() => delete app.progress[p.instanceId], 1200);
       refreshInstances();
     }
+  });
+  await on<{ instanceId: string; modName: string }>('protection-auto', (e) => {
+    const name = app.instances.find((i) => i.id === e.instanceId)?.name ?? '';
+    toast(t('{mod} in {name} isn\'t from Modrinth or CurseForge, so {name} now plays protected.', { mod: e.modName, name }), 'info');
+    refreshInstances();
+  });
+  await on<{ instanceId: string }>('protection-report', (e) => {
+    app.reportTick[e.instanceId] = (app.reportTick[e.instanceId] ?? 0) + 1;
+  });
+  await on<{ instanceId: string; path: string }>('protection-refused', (r) => {
+    const list = app.refused[r.instanceId] ?? [];
+    if (!list.includes(r.path)) app.refused[r.instanceId] = [...list, r.path];
   });
   await on<LogLine & { instanceId: string }>('game-log', (l) => {
     const list = (app.logs[l.instanceId] ??= []);

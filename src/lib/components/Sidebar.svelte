@@ -1,7 +1,8 @@
 <script lang="ts">
   import { t } from '$lib/i18n.svelte';
   import { instanceIcon, instanceBanner } from '$lib/instanceImages';
-  import { House, Library, Package, Server, Users, Images, Settings, Plus, ChevronRight, Pin } from '@lucide/svelte';
+  import { House, Library, Package, Server, Users, Images, Settings, Plus, ChevronRight, Pin, Contact, ChevronUp, Check } from '@lucide/svelte';
+  import { social, onlineCount, socialAction, waitingCount } from '$lib/social.svelte';
   import { app, go, activeAccount, isRunning, openInstanceMenu, isPinned, setPinnedOrder } from '$lib/state.svelte';
   import { shownName } from '$lib/privacy.svelte';
   import type { View } from '$lib/types';
@@ -13,12 +14,31 @@
     { view: 'library', label: t('Library'), icon: Library },
     { view: 'browse', label: t('Modpacks'), icon: Package },
     { view: 'servers', label: t('Servers'), icon: Server },
+    { view: 'friends', label: t('Friends'), icon: Contact },
     { view: 'accounts', label: t('Accounts'), icon: Users },
     { view: 'screenshots', label: t('Screenshots'), icon: Images },
     { view: 'settings', label: t('Settings'), icon: Settings }
   ];
 
   const account = $derived(activeAccount());
+
+  // With friends on, the account row shows your status and lets you change it.
+  const me = $derived(social.status === 'ready' && social.accountId === account?.id ? social.data?.me ?? null : null);
+  let statusOpen = $state(false);
+  let statusEl = $state<HTMLDivElement>();
+
+  function setStatus(offline: boolean) {
+    statusOpen = false;
+    if (me && me.appearOffline !== offline) socialAction('settings', { appearOffline: offline });
+  }
+
+  function closeStatus(e: MouseEvent) {
+    if (statusOpen && statusEl && !statusEl.contains(e.target as Node)) statusOpen = false;
+  }
+
+  function onkeydown(e: KeyboardEvent) {
+    if (statusOpen && e.key === 'Escape') statusOpen = false;
+  }
 
   // Drag pinned instances up and down to reorder them. Pointer events rather than
   // HTML drag and drop, which the window's file drop handling swallows.
@@ -89,7 +109,7 @@
   });
 </script>
 
-<svelte:window {onpointermove} {onpointerup} onpointercancel={onpointerup} />
+<svelte:window {onpointermove} {onpointerup} onpointercancel={onpointerup} onclick={closeStatus} {onkeydown} />
 
 <aside class="sidebar glass">
   <nav>
@@ -104,6 +124,13 @@
         <Icon size={18} strokeWidth={1.9} />
         <span>{item.label}</span>
         {#if item.soon}<span class="soon">{t('Soon')}</span>{/if}
+        {#if item.view === 'friends' && social.data}
+          {#if waitingCount()}
+            <span class="count ask" title={t('Friend requests and invites')}>{waitingCount()}</span>
+          {:else if onlineCount()}
+            <span class="count" title={t('Friends online')}>{onlineCount()}</span>
+          {/if}
+        {/if}
       </button>
     {/each}
   </nav>
@@ -138,14 +165,42 @@
     </div>
   </div>
 
-  <button class="account" onclick={() => go('accounts')}>
-    <SkinHead accountId={account?.id ?? null} name={shownName(account?.username ?? '')} size={34} />
-    <span class="acc-text">
-      <span class="acc-name">{account ? shownName(account.username) : t('Add account')}</span>
-      <span class="acc-meta">{account ? (account.kind === 'microsoft' ? t('Microsoft') : t('Offline')) : t('Sign in to play')}</span>
-    </span>
-    <ChevronRight size={16} />
-  </button>
+  <div class="account" bind:this={statusEl}>
+    <button class="acc-main" onclick={() => go('accounts')}>
+      <span class="acc-head">
+        <SkinHead accountId={account?.id ?? null} name={shownName(account?.username ?? '')} size={34} />
+        {#if me}<span class="status-dot" class:on={!me.appearOffline}></span>{/if}
+      </span>
+      <span class="acc-text">
+        <span class="acc-name">{account ? shownName(account.username) : t('Add account')}</span>
+        {#if me}
+          <span class="acc-meta" class:online={!me.appearOffline}>{me.appearOffline ? t('Appearing offline') : t('Online')}</span>
+        {:else}
+          <span class="acc-meta">{account ? (account.kind === 'microsoft' ? t('Microsoft') : t('Offline')) : t('Sign in to play')}</span>
+        {/if}
+      </span>
+      {#if !me}<ChevronRight size={16} />{/if}
+    </button>
+    {#if me}
+      <button class="status-btn" class:open={statusOpen} title={t('Set your status')} aria-label={t('Set your status')} aria-expanded={statusOpen} onclick={() => (statusOpen = !statusOpen)}>
+        <ChevronUp size={15} />
+      </button>
+      {#if statusOpen}
+        <div class="status-menu" role="menu">
+          <button role="menuitem" onclick={() => setStatus(false)}>
+            <span class="status-dot static on"></span>
+            <span class="opt"><b>{t('Online')}</b><small>{t("Friends see you and what you're playing")}</small></span>
+            {#if !me.appearOffline}<Check size={14} />{/if}
+          </button>
+          <button role="menuitem" onclick={() => setStatus(true)}>
+            <span class="status-dot static"></span>
+            <span class="opt"><b>{t('Appear offline')}</b><small>{t('You still see your friends')}</small></span>
+            {#if me.appearOffline}<Check size={14} />{/if}
+          </button>
+        </div>
+      {/if}
+    {/if}
+  </div>
 </aside>
 
 <style>
@@ -213,6 +268,21 @@
     border-radius: 99px;
     background: rgba(255, 255, 255, 0.07);
     color: var(--faint);
+  }
+  .count {
+    margin-left: auto;
+    min-width: 20px;
+    padding: 1px 6px;
+    border-radius: 99px;
+    font-size: 11px;
+    font-weight: 700;
+    text-align: center;
+    background: rgba(52, 211, 153, 0.16);
+    color: #6ee7b7;
+  }
+  .count.ask {
+    background: var(--accent);
+    color: var(--on-accent);
   }
   .section {
     flex: 1;
@@ -320,19 +390,109 @@
     color: var(--faint);
   }
   .account {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 8px;
     border-radius: var(--radius-sm);
     background: var(--surface-2);
     border: 1px solid var(--stroke);
     color: var(--muted);
-    text-align: left;
     transition: background 0.2s;
   }
   .account:hover {
     background: rgba(255, 255, 255, 0.07);
+  }
+  .acc-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px;
+    color: inherit;
+    text-align: left;
+  }
+  .acc-head {
+    position: relative;
+    display: inline-flex;
+  }
+  .status-dot {
+    position: absolute;
+    right: -3px;
+    bottom: -3px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--faint);
+    border: 2.5px solid var(--surface-2);
+  }
+  .status-dot.on {
+    background: #34d399;
+  }
+  .status-dot.static {
+    position: static;
+    width: 10px;
+    height: 10px;
+    border: none;
+    flex-shrink: 0;
+  }
+  .acc-meta.online {
+    color: #6ee7b7;
+  }
+  .status-btn {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    margin-right: 6px;
+    border-radius: 8px;
+    color: var(--faint);
+    transition: background 0.15s, color 0.15s;
+  }
+  .status-btn:hover,
+  .status-btn.open {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
+  .status-menu {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: calc(100% + 6px);
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    padding: 5px;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    border: 1px solid var(--stroke);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+  .status-menu button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 9px;
+    border-radius: 7px;
+    color: var(--text);
+    text-align: left;
+  }
+  .status-menu button:hover {
+    background: rgba(255, 255, 255, 0.07);
+  }
+  .opt {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .opt b {
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .opt small {
+    font-size: 11.5px;
+    color: var(--faint);
   }
   .acc-name {
     color: var(--text);

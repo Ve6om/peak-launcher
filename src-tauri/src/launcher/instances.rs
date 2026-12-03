@@ -94,6 +94,21 @@ pub struct Instance {
     /// What this instance shares with others (keybinds, settings, packs).
     #[serde(default)]
     pub shared: super::shared::Shared,
+    /// Protected play for this instance: "on", "off", or None to follow
+    /// the setting for all instances.
+    #[serde(default)]
+    pub protection: Option<String>,
+    /// Internet for this instance when protected; None follows Settings.
+    #[serde(default)]
+    pub protection_network: Option<bool>,
+    /// Folders this instance may use when protected, on top of the ones
+    /// in Settings.
+    #[serde(default)]
+    pub protection_folders: Vec<super::protect::ExtraFolder>,
+    /// Mods not on Modrinth or CurseForge Peak has already seen here, to
+    /// notice new ones. None until Peak first looks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection_seen: Option<Vec<String>>,
 }
 
 /// The kind of picture an image file is, from its first bytes.
@@ -289,6 +304,10 @@ pub async fn create(paths: &Paths, name: &str, game_version: &str, loader: &str,
         custom_icon: None,
         custom_banner: None,
         group: None,
+        protection: None,
+        protection_network: None,
+        protection_folders: Vec::new(),
+        protection_seen: None,
         shared: super::settings::load(paths).await.map(|s| s.shared_default).unwrap_or_default(),
     };
     tokio::fs::create_dir_all(game_dir(paths, &id)).await?;
@@ -383,4 +402,7 @@ pub fn apply_edit(current: &mut Instance, edit: Instance) {
     current.discrete_gpu = edit.discrete_gpu;
     current.env_vars = blank(edit.env_vars);
     current.shared = edit.shared;
+    current.protection = edit.protection.filter(|m| matches!(m.as_str(), "on" | "off"));
+    current.protection_network = edit.protection_network;
+    current.protection_folders = edit.protection_folders.into_iter().filter(|f| !f.path.trim().is_empty()).collect();
 }

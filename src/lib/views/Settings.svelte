@@ -3,6 +3,7 @@
   import { fly } from 'svelte/transition';
   import Select from '$lib/components/Select.svelte';
   import { ExternalLink, RefreshCw, MessageCircle } from '@lucide/svelte';
+  import { SECTION_ICONS } from '$lib/sectionIcons';
   import { updates, checkForUpdate } from '$lib/updates.svelte';
   import { menu, loadMenuStatus, addToMenu, removeFromMenu } from '$lib/menuEntry.svelte';
   import { onMount, untrack } from 'svelte';
@@ -21,6 +22,7 @@
   import GameDefaults from '$lib/components/GameDefaults.svelte';
   import StoragePanel from '$lib/components/StoragePanel.svelte';
   import NetworkCheck from '$lib/components/NetworkCheck.svelte';
+  import ProtectionPanel from '$lib/components/ProtectionPanel.svelte';
   import type { Settings } from '$lib/types';
 
   let s = $state<Settings>(JSON.parse(JSON.stringify(app.settings)));
@@ -80,7 +82,7 @@
   }
 
   // Each one is its own tab; the last one opened is remembered.
-  const sections = ['General', 'Appearance', 'Java & memory', 'Game', 'Defaults', 'Storage', 'Commands', 'Network', 'Integrations', 'About'] as const;
+  const sections = ['General', 'Protected play', 'Appearance', 'Java & memory', 'Game', 'Defaults', 'Storage', 'Commands', 'Network', 'Integrations', 'About'] as const;
   type Section = (typeof sections)[number];
   let showKey = $state(false);
   let current = $state<Section>(lastTab());
@@ -237,7 +239,8 @@
   <div class="layout">
     <nav class="toc">
       {#each sections as sec (sec)}
-        <button class:active={current === sec} onclick={() => jump(sec)}>{t(sec)}</button>
+        {@const Icon = SECTION_ICONS[sec]}
+        <button class:active={current === sec} onclick={() => jump(sec)}>{#if Icon}<Icon size={15} />{/if}{t(sec)}</button>
       {/each}
     </nav>
 
@@ -408,6 +411,11 @@
             <textarea class="input mono" rows="3" spellcheck="false" placeholder="MESA_GL_VERSION_OVERRIDE=4.5" bind:value={s.envVars}></textarea>
           </Row>
         </div>
+      </section>
+
+      <section id="sec-Protected play" class="panel glass" hidden={current !== 'Protected play'}>
+        <h3>{t('Protected play')}</h3>
+        <ProtectionPanel bind:mode={s.protection} bind:folders={s.protectionFolders} bind:network={s.protectionNetwork} bind:newMods={s.protectionNewMods} />
       </section>
 
       <section id="sec-Defaults" class="panel glass" hidden={current !== 'Defaults'}>
@@ -623,7 +631,7 @@
   }
   .layout {
     display: grid;
-    grid-template-columns: 170px 1fr;
+    grid-template-columns: 196px 1fr;
     gap: 22px;
     align-items: start;
   }
@@ -635,6 +643,9 @@
     gap: 2px;
   }
   .toc button {
+    display: flex;
+    align-items: center;
+    gap: 9px;
     text-align: left;
     height: 34px;
     padding: 0 12px;
@@ -650,6 +661,14 @@
   .toc button.active {
     color: var(--text);
     background: rgba(255, 255, 255, 0.07);
+  }
+  .toc button :global(svg) {
+    flex: none;
+    opacity: 0.75;
+  }
+  .toc button.active :global(svg) {
+    opacity: 1;
+    color: var(--accent);
   }
   .content {
     display: flex;

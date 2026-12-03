@@ -53,6 +53,12 @@ export interface Instance {
   customBanner?: string | null;
   /** What this instance shares with the others. */
   shared?: SharedParts;
+  /** Protected play for this instance: 'on', 'off', or null to follow Settings. */
+  protection?: 'on' | 'off' | null;
+  /** Internet when protected; null follows Settings. */
+  protectionNetwork?: boolean | null;
+  /** Folders this instance may use when protected, on top of Settings' ones. */
+  protectionFolders?: ProtectionFolder[];
 }
 
 /** What the crash helper found after a game closed with an error. */
@@ -206,6 +212,8 @@ export interface ImportCandidate {
   memoryMb: number | null;
   jvmArgs: string | null;
   alreadyImported: boolean;
+  /** The modpack the other launcher installed it from, when it says. */
+  pack?: PackInfo | null;
 }
 
 export interface PackInfo {
@@ -498,6 +506,15 @@ export interface Settings {
   discreteGpu: boolean;
   /** KEY=value per line, for the game. */
   envVars: string;
+  /** Protected play: 'off', 'on' (every instance) or 'unknown' (instances
+   *  with mods that aren't on Modrinth or CurseForge). */
+  protection: 'off' | 'on' | 'unknown';
+  /** Folders protected games may use besides their own. */
+  protectionFolders: ProtectionFolder[];
+  /** Protected games may use the internet. */
+  protectionNetwork: boolean;
+  /** Protect an instance when a mod from outside Modrinth and CurseForge turns up in it. */
+  protectionNewMods: boolean;
   concurrentDownloads: number;
   connectionTimeout: number;
   proxyEnabled: boolean;
@@ -505,6 +522,33 @@ export interface Settings {
   proxyHost: string;
   proxyPort: number;
   curseforgeApiKey: string;
+}
+
+export interface ProtectionFolder {
+  path: string;
+  /** Mods may change files there too, not only read them. */
+  write: boolean;
+}
+
+/** What happened in a protected game's last session. */
+export interface ProtectionReport {
+  ended: string;
+  minutes: number;
+  offline: boolean;
+  /** Folders it tried to use and was kept out of. */
+  refused: string[];
+}
+
+export interface ProtectionInfo {
+  available: boolean;
+  /** Why it isn't available on this computer. */
+  note: string | null;
+  /** Folders protected play has been given access to. */
+  folders: number;
+  /** The one-time OK from Windows is still needed. */
+  needsSetup: boolean;
+  /** Peak has that OK (so it can be undone). */
+  setUp: boolean;
 }
 
 export interface InstallProgress {
@@ -533,7 +577,7 @@ export interface AppInfo {
   curseforgeBuiltIn: boolean;
 }
 
-export type View = 'home' | 'library' | 'instance' | 'browse' | 'servers' | 'accounts' | 'screenshots' | 'settings';
+export type View = 'home' | 'library' | 'instance' | 'browse' | 'servers' | 'friends' | 'accounts' | 'screenshots' | 'settings';
 
 /** Java builds automatic Java can use. */
 export type JavaVendor = 'mojang' | 'temurin' | 'graalvm';
@@ -735,4 +779,59 @@ export interface UpdateInfo {
   projectId: string;
   versionId: string;
   versionNumber: string;
+}
+
+/** An instance shared with a friend: versions, its modpack and each content file's name and hash. */
+export interface ShareManifest {
+  name: string;
+  gameVersion: string;
+  loader: string;
+  loaderVersion: string | null;
+  pack: { id: string; name: string | null; version: string | null; versionName: string | null } | null;
+  files: { path: string; sha1: string }[];
+  /** Settings files the sender picked: a zip, base64. */
+  configs?: { count: number; bytes: number; zip: string } | null;
+}
+
+/** A settings file that could go along with a shared instance. */
+export interface ShareConfig {
+  path: string;
+  size: number;
+  /** changed: changed from the pack. new: not from the pack. unknown: Peak can't tell. */
+  state: 'changed' | 'new' | 'unknown';
+  /** Looks like it holds a password, token or key. */
+  secret: boolean;
+}
+
+/** What sharing an instance sends, what can't go along, and how it differs from its pack. */
+export interface ShareOutgoing {
+  manifest: ShareManifest;
+  /** Not on Modrinth and not brought by the pack: the friend won't get these. */
+  leftOut: string[];
+  /** Not on Modrinth, but the friend gets them with the pack. */
+  withPack: number;
+  /** Downloaded from Modrinth by the friend (with a pack: only what it doesn't bring). */
+  fromModrinth: number;
+  /** Peak knows exactly what the pack installed. */
+  recorded: boolean;
+  diff: { added: string[]; removed: string[] } | null;
+  configs: ShareConfig[];
+  configsPassedOver: number;
+}
+
+/** A shared instance as Modrinth knows it, shown before installing. */
+export interface SharePreview {
+  name: string;
+  gameVersion: string;
+  loader: string;
+  loaderVersion: string | null;
+  pack: ShareManifest['pack'];
+  files: { path: string; title: string; version: string; iconUrl: string | null }[];
+  skipped: string[];
+  configs: {
+    files: { path: string; size: number }[];
+    bytes: number;
+    /** Files that mention web addresses, with the hosts. */
+    links: { path: string; hosts: string[] }[];
+  } | null;
 }

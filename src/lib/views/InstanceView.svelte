@@ -6,7 +6,9 @@
   import InstanceServers from '$lib/components/InstanceServers.svelte';
   import InstanceWorlds from '$lib/components/InstanceWorlds.svelte';
   import ConsolePanel from '$lib/components/ConsolePanel.svelte';
-  import { Puzzle } from '@lucide/svelte';
+  import { Puzzle, ShieldCheck, WifiOff } from '@lucide/svelte';
+  import ProtectionReportCard from '$lib/components/ProtectionReportCard.svelte';
+  import { protectionLevel } from '$lib/protection';
   import { loaderLabel, packVersion } from '$lib/types';
   import InstanceArt from '$lib/components/InstanceArt.svelte';
   import { instanceIcon, instanceBanner } from '$lib/instanceImages';
@@ -31,6 +33,16 @@
     if (!id) return;
     api.manualList(id).then((l) => (manualPending = l.filter((f) => !f.done).length)).catch(() => (manualPending = 0));
   });
+
+  // Protected play badge: what Settings decides here, plus the instance's own choice.
+  let settingsWhy = $state<string | null>(null);
+  $effect(() => {
+    const id = inst?.id;
+    void app.settings?.protection;
+    if (!id) return;
+    api.protectionReason(id).then((why) => (settingsWhy = why)).catch(() => (settingsWhy = null));
+  });
+  const level = $derived(inst && app.settings ? protectionLevel(inst, app.settings, settingsWhy) : 'normal');
 
   // Jump to the console when the game starts (only on the transition).
   let wasRunning = false;
@@ -67,6 +79,18 @@
               <span class="chip" class:outdated={versionStatus(inst) === 'outdated'} class:latest={versionStatus(inst) === 'latest'}>
                 {t('Modpack {packVersion}{x}', { packVersion: packVersion(inst.pack), x: versionStatus(inst) ? ` · ${versionStatus(inst) === 'outdated' ? t('Outdated') : t('Latest')}` : '' })}
               </span>
+            {/if}
+            {#if level !== 'normal'}
+              <button
+                class="chip shield"
+                title={inst.protection ? t('Protected play is on for this instance. Change it in Settings.') : t('Protected play is on because {why}. Change it in Settings.', { why: settingsWhy ?? '' })}
+                onclick={() => {
+                  app.instanceSection = 'Protected play';
+                  app.instanceTab = 'settings';
+                }}
+              >
+                {#if level === 'offline'}<WifiOff size={12} /> {t('Protected, offline')}{:else}<ShieldCheck size={12} /> {t('Protected')}{/if}
+              </button>
             {/if}
             {#if isRunning(inst.id)}<span class="chip live">{t('● Playing')}</span>{/if}
           </div>
@@ -114,6 +138,8 @@
         <div class="progress"><Progress p={app.progress[inst.id]} /></div>
       {/if}
     </section>
+
+    <ProtectionReportCard {inst} />
 
     {#if app.modSearches[inst.id]}
       {@const s = app.modSearches[inst.id]}
@@ -274,6 +300,16 @@
   .chips .chip {
     background: rgba(255, 255, 255, 0.1);
     color: var(--text);
+  }
+  .chip.shield {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-family: inherit;
+    cursor: pointer;
+    background: rgba(52, 211, 153, 0.2) !important;
+    color: #a7f3d0 !important;
+    border-color: rgba(52, 211, 153, 0.35);
   }
   .chip.live {
     background: rgba(16, 185, 129, 0.25) !important;
