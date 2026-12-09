@@ -19,6 +19,13 @@ use sha1::{Digest, Sha1};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The same list, kept on the website so it can grow without a launcher
+/// update. Used as well as the built-in one.
+const CLIENT_LIST_URL: &str = "https://www.peaklauncher.com/launcher/client-mods.json";
+/// How long a downloaded copy is used before asking for a new one.
+const CLIENT_LIST_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Mods that only change what you see or hear, or the client's UI. Matched
 /// on the ids a mod file provides.
@@ -27,7 +34,7 @@ const KNOWN_CLIENT: &[&str] = &[
     "reeses-sodium-options", "reeses_sodium_options", "sodiumoptionsapi", "optifine", "optifabric", "modmenu", "zoomify",
     "ok_zoomer", "okzoomer", "xaerominimap", "xaerominimapfair", "xaeroworldmap", "entityculling", "betterf3",
     "mousetweaks", "controlling", "notenoughanimations", "ambientsounds", "sound_physics_remastered", "lambdynlights",
-    "dynamiclightsreforged", "continuity", "enhancedblockentities", "fpsreducer", "fancymenu", "drippyloadingscreen",
+    "ryoamiclights", "essentialpatcher", "dynamiclightsreforged", "continuity", "enhancedblockentities", "fpsreducer", "fancymenu", "drippyloadingscreen",
     "legendarytooltips", "betterthirdperson", "shouldersurfing", "skinlayers3d", "presencefootsteps", "fallingleaves",
     "waveycapes", "chat_heads", "dynamic_fps", "dynamicfps", "immediatelyfast", "moreculling", "citresewn", "animatica",
     "entity_texture_features", "entity_model_features", "cull_leaves", "cullleaves", "betteradvancements",
@@ -127,7 +134,7 @@ fn scan_mods(dir: &Path) -> Vec<Scanned> {
 }
 
 /// Decide one mod's side from what's known about it.
-fn classify(info: &ModInfo, modrinth: Option<&(String, String)>) -> (bool, bool, String) {
+fn classify(info: &ModInfo, modrinth: Option<&(String, String)>, known: &HashSet<String>) -> (bool, bool, String) {
     // The loader itself skips mods marked for the other side, so this is certain.
     if let (Some(env), Some(src @ ("fabric.mod.json" | "quilt.mod.json"))) = (info.environment.as_deref(), info.environment_source) {
         return match env {
@@ -142,12 +149,15 @@ fn classify(info: &ModInfo, modrinth: Option<&(String, String)>) -> (bool, bool,
         if client == "unsupported" {
             return (false, true, "Modrinth: server only".into());
         }
-        return (false, true, "Modrinth: runs on servers".into());
+        // "unknown" means the author never filled it in, so look further.
+        if server != "unknown" {
+            return (false, true, "Modrinth: runs on servers".into());
+        }
     }
     if info.environment.as_deref() == Some("client") {
         return (true, false, "Only needs Minecraft on the client (mods.toml)".into());
     }
-    if info.provides.iter().any(|id| KNOWN_CLIENT.contains(&id.as_str())) {
+    if info.provides.iter().any(|id| known.contains(&id.to_lowercase())) {
         return (true, false, "Known client-only mod".into());
     }
     (false, false, "No client-only marker found, kept to be safe".into())
@@ -158,15 +168,43 @@ pub async fn analyze(paths: &Paths, inst_id: &str) -> Result<Vec<ModSide>> {
     let dir = content_dir(paths, inst_id, Kind::Mod);
     let scanned = tokio::task::spawn_blocking(move || scan_mods(&dir)).await.map_err(|e| Error::msg(e.to_string()))?;
     let hashes: Vec<String> = scanned.iter().map(|s| s.sha1.clone()).collect();
-    let sides = modrinth_sides(&hashes).await;
-    Ok(decide(&scanned, &sides))
+    let (sides, known) = tokio::join!(modrinth_sides(&hashes), known_client(paths));
+    Ok(decide(&scanned, &sides, &known))
 }
 
-fn decide(scanned: &[Scanned], sides: &HashMap<String, (String, String)>) -> Vec<ModSide> {
+#[derive(Deserialize)]
+struct ClientList {
+    client: Vec<String>,
+}
+
+/// The built-in client mods plus the website's list. The website's copy is
+/// kept for a day; if it can't be reached, the last copy (or just the
+/// built-in list) is used.
+async fn known_client(paths: &Paths) -> HashSet<String> {
+    let mut known: HashSet<String> = KNOWN_CLIENT.iter().map(|s| s.to_string()).collect();
+    let file = paths.cache().join("client-mods.json");
+    let age = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    let mut text = std::fs::read_to_string(&file).ok();
+    if age.is_none_or(|a| a > CLIENT_LIST_MAX_AGE)
+        && let Ok(resp) = net::client().get(CLIENT_LIST_URL).send().await.and_then(|r| r.error_for_status())
+        && let Ok(fresh) = resp.text().await
+        && serde_json::from_str::<ClientList>(&fresh).is_ok()
+    {
+        let _ = std::fs::create_dir_all(paths.cache());
+        let _ = std::fs::write(&file, &fresh);
+        text = Some(fresh);
+    }
+    if let Some(list) = text.and_then(|t| serde_json::from_str::<ClientList>(&t).ok()) {
+        known.extend(list.client.into_iter().map(|id| id.to_lowercase()));
+    }
+    known
+}
+
+fn decide(scanned: &[Scanned], sides: &HashMap<String, (String, String)>, known: &HashSet<String>) -> Vec<ModSide> {
     let mut out: Vec<ModSide> = scanned
         .iter()
         .map(|s| {
-            let (client_only, sure, reason) = classify(&s.info, sides.get(&s.sha1));
+            let (client_only, sure, reason) = classify(&s.info, sides.get(&s.sha1), known);
             let name = s.info.name.clone().unwrap_or_else(|| s.file_name.trim_end_matches(".jar").to_string());
             ModSide { file_name: s.file_name.clone(), name, client_only, sure, reason }
         })
@@ -471,6 +509,10 @@ mod tests {
         }
     }
 
+    fn builtin() -> HashSet<String> {
+        KNOWN_CLIENT.iter().map(|s| s.to_string()).collect()
+    }
+
     fn scanned(name: &str, i: ModInfo) -> Scanned {
         Scanned { file_name: format!("{name}.jar"), sha1: name.to_string(), info: i }
     }
@@ -488,7 +530,7 @@ mod tests {
         let mut sides = HashMap::new();
         sides.insert("lithium".to_string(), ("optional".to_string(), "optional".to_string()));
         sides.insert("mapmod".to_string(), ("required".to_string(), "unsupported".to_string()));
-        let out = decide(&mods, &sides);
+        let out = decide(&mods, &sides, &builtin());
         let get = |f: &str| out.iter().find(|m| m.file_name == format!("{f}.jar")).unwrap();
         assert!(get("sodium").client_only && get("sodium").sure);
         assert!(!get("lithium").client_only && get("lithium").sure);
@@ -507,7 +549,7 @@ mod tests {
         ];
         let mut sides = HashMap::new();
         sides.insert("lib".to_string(), ("required".to_string(), "unsupported".to_string()));
-        let out = decide(&mods, &sides);
+        let out = decide(&mods, &sides, &builtin());
         let lib = out.iter().find(|m| m.file_name == "lib.jar").unwrap();
         assert!(!lib.client_only);
         assert_eq!(lib.reason, "Needed by servermod");
@@ -518,7 +560,28 @@ mod tests {
         let mods = vec![scanned("a", info(&["a"], &[], Some(("client", "fabric.mod.json"))))];
         let mut sides = HashMap::new();
         sides.insert("a".to_string(), ("required".to_string(), "optional".to_string()));
-        assert!(decide(&mods, &sides)[0].client_only);
+        assert!(decide(&mods, &sides, &builtin())[0].client_only);
+    }
+
+    #[test]
+    fn untagged_modrinth_falls_back_to_the_list() {
+        let mods = vec![scanned("patcher", info(&["EssentialPatcher"], &[], None)), scanned("other", info(&["othermod"], &[], None))];
+        let mut sides = HashMap::new();
+        sides.insert("patcher".to_string(), ("unknown".to_string(), "unknown".to_string()));
+        sides.insert("other".to_string(), ("unknown".to_string(), "unknown".to_string()));
+        let mut known = builtin();
+        known.insert("othermod".into());
+        let out = decide(&mods, &sides, &known);
+        assert!(out.iter().all(|m| m.client_only && m.reason == "Known client-only mod"));
+    }
+
+    #[test]
+    fn website_list_is_valid() {
+        // Only checked when the website sits next to the launcher.
+        let Ok(text) = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../peak-website/site/launcher/client-mods.json")) else { return };
+        let list: ClientList = serde_json::from_str(&text).unwrap();
+        assert!(list.client.iter().all(|id| *id == id.to_lowercase()));
+        assert!(KNOWN_CLIENT.iter().all(|id| list.client.iter().any(|c| c == id)), "the website should have every built-in id");
     }
 
     #[test]
