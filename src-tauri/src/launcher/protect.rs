@@ -767,7 +767,7 @@ mod win {
     }
 
     /// A SID from the container APIs (freed with FreeSid).
-    struct ContainerSid(PSID);
+    pub(super) struct ContainerSid(pub(super) PSID);
     impl Drop for ContainerSid {
         fn drop(&mut self) {
             unsafe { FreeSid(self.0) };
@@ -782,7 +782,7 @@ mod win {
         }
     }
 
-    fn container_sid() -> Result<ContainerSid> {
+    pub(super) fn container_sid() -> Result<ContainerSid> {
         let name = wide(CONTAINER);
         let mut sid: PSID = std::ptr::null_mut();
         let hr = unsafe { CreateAppContainerProfile(name.as_ptr(), wide(DISPLAY).as_ptr(), wide(DESCRIPTION).as_ptr(), std::ptr::null(), 0, &mut sid) };
@@ -814,30 +814,39 @@ mod win {
             if err != ERROR_SUCCESS {
                 return None;
             }
-            let mut rights = 0u32;
-            if !dacl.is_null() {
-                let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
-                if GetAclInformation(dacl, &mut info as *mut _ as *mut _, std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32, AclSizeInformation) != 0 {
-                    for i in 0..info.AceCount {
-                        let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
-                        if GetAce(dacl, i, &mut ace) == 0 {
-                            continue;
-                        }
-                        let header = &*(ace as *const ACE_HEADER);
-                        if header.AceType != ACCESS_ALLOWED_ACE_TYPE {
-                            continue;
-                        }
-                        let allowed = &*(ace as *const ACCESS_ALLOWED_ACE);
-                        let ace_sid = &allowed.SidStart as *const u32 as PSID;
-                        if EqualSid(ace_sid, sid) != 0 {
-                            rights |= allowed.Mask;
-                        }
-                    }
-                }
-            }
+            let rights = rights_in(dacl, sid);
             LocalFree(sd as _);
             Some(rights)
         }
+    }
+
+    /// What `sid`'s own allow entries in `dacl` add up to.
+    fn rights_in(dacl: *mut ACL, sid: PSID) -> u32 {
+        let mut rights = 0u32;
+        if dacl.is_null() {
+            return rights;
+        }
+        unsafe {
+            let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
+            if GetAclInformation(dacl, &mut info as *mut _ as *mut _, std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32, AclSizeInformation) != 0 {
+                for i in 0..info.AceCount {
+                    let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+                    if GetAce(dacl, i, &mut ace) == 0 {
+                        continue;
+                    }
+                    let header = &*(ace as *const ACE_HEADER);
+                    if header.AceType != ACCESS_ALLOWED_ACE_TYPE {
+                        continue;
+                    }
+                    let allowed = &*(ace as *const ACCESS_ALLOWED_ACE);
+                    let ace_sid = &allowed.SidStart as *const u32 as PSID;
+                    if EqualSid(ace_sid, sid) != 0 {
+                        rights |= allowed.Mask;
+                    }
+                }
+            }
+        }
+        rights
     }
 
     /// Give (or take back) the container's access to a file or folder.
@@ -1183,18 +1192,135 @@ mod win {
         }
     }
 
+    /// Moving and holding the mouse cursor (SetCursorPos, ClipCursor) needs a
+    /// right on the desktop session that containers don't get. Without it
+    /// Minecraft 1.12 and older (LWJGL 2) can't keep the cursor in the middle
+    /// of the window and the camera spins. Protected games get just that
+    /// right while one is running; it goes when the last one closes.
+    pub(super) mod cursor {
+        use super::*;
+        use std::sync::Mutex;
+        use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SetSecurityInfo, SE_WINDOW_OBJECT};
+        use windows_sys::Win32::System::StationsAndDesktops::{CloseWindowStation, GetProcessWindowStation, GetUserObjectInformationW, OpenWindowStationW, UOI_NAME};
+
+        // WINSTA_READATTRIBUTES | WINSTA_WRITEATTRIBUTES
+        const CURSOR_RIGHTS: u32 = 0x2 | 0x10;
+        const READ_CONTROL: u32 = 0x0002_0000;
+        const WRITE_DAC: u32 = 0x0004_0000;
+
+        static GAMES: Mutex<usize> = Mutex::new(0);
+
+        /// Held by each running protected game.
+        pub struct Grant;
+
+        impl Grant {
+            pub fn take(sid: PSID) -> Grant {
+                let mut games = GAMES.lock().unwrap_or_else(|e| e.into_inner());
+                if let Err(e) = set(sid, false) {
+                    // The game still runs; only older versions' mouse look suffers.
+                    eprintln!("protected play: couldn't allow the cursor: {e}");
+                }
+                *games += 1;
+                Grant
+            }
+        }
+
+        impl Drop for Grant {
+            fn drop(&mut self) {
+                let mut games = GAMES.lock().unwrap_or_else(|e| e.into_inner());
+                *games = games.saturating_sub(1);
+                if *games > 0 {
+                    return;
+                }
+                if let Ok(sid) = container_sid() {
+                    let _ = set(sid.0, true);
+                }
+            }
+        }
+
+        /// Whether the container may move the cursor right now.
+        #[cfg(test)]
+        pub(in crate::launcher::protect) fn allowed(sid: PSID) -> bool {
+            with_station(READ_CONTROL, |station| unsafe {
+                let mut dacl: *mut ACL = std::ptr::null_mut();
+                let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+                let err = GetSecurityInfo(station, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut sd);
+                if err != ERROR_SUCCESS {
+                    return Err(Error::msg(format!("window station access: error {err}")));
+                }
+                let rights = rights_in(dacl, sid);
+                LocalFree(sd as _);
+                Ok(rights & CURSOR_RIGHTS == CURSOR_RIGHTS)
+            })
+            .unwrap_or(false)
+        }
+
+        /// Open our window station (normally WinSta0) with `access`.
+        fn with_station<T>(access: u32, f: impl FnOnce(HANDLE) -> Result<T>) -> Result<T> {
+            let mut name = [0u16; 256];
+            let mut needed = 0u32;
+            let own = unsafe { GetProcessWindowStation() };
+            if own.is_null() || unsafe { GetUserObjectInformationW(own, UOI_NAME, name.as_mut_ptr() as _, std::mem::size_of_val(&name) as u32, &mut needed) } == 0 {
+                return Err(last_error("window station"));
+            }
+            // The name comes back ending in a null.
+            let station = unsafe { OpenWindowStationW(name.as_ptr(), 0, access) };
+            if station.is_null() {
+                return Err(last_error("window station"));
+            }
+            let result = f(station as HANDLE);
+            unsafe { CloseWindowStation(station) };
+            result
+        }
+
+        /// Give (or take back) the container's cursor right.
+        fn set(sid: PSID, revoke: bool) -> Result<()> {
+            with_station(READ_CONTROL | WRITE_DAC, |station| unsafe {
+                let mut dacl: *mut ACL = std::ptr::null_mut();
+                let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+                let err = GetSecurityInfo(station, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut sd);
+                if err != ERROR_SUCCESS {
+                    return Err(Error::msg(format!("window station access: error {err}")));
+                }
+                let entry = EXPLICIT_ACCESS_W {
+                    grfAccessPermissions: CURSOR_RIGHTS,
+                    grfAccessMode: if revoke { REVOKE_ACCESS } else { GRANT_ACCESS },
+                    grfInheritance: NO_INHERITANCE,
+                    Trustee: TRUSTEE_W { pMultipleTrustee: std::ptr::null_mut(), MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE, TrusteeForm: TRUSTEE_IS_SID, TrusteeType: TRUSTEE_IS_UNKNOWN, ptstrName: sid as _ },
+                };
+                let mut new_dacl: *mut ACL = std::ptr::null_mut();
+                let err = SetEntriesInAclW(1, &entry, dacl, &mut new_dacl);
+                LocalFree(sd as _);
+                if err != ERROR_SUCCESS {
+                    return Err(Error::msg(format!("window station access: error {err}")));
+                }
+                let err = SetSecurityInfo(station, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), new_dacl, std::ptr::null());
+                LocalFree(new_dacl as _);
+                if err != ERROR_SUCCESS {
+                    return Err(Error::msg(format!("window station access: error {err}")));
+                }
+                Ok(())
+            })
+        }
+    }
+
+    struct Running {
+        handle: Owned,
+        _cursor: cursor::Grant,
+    }
+
     /// A running protected game.
     #[derive(Clone)]
-    pub struct Process(Arc<Owned>);
+    pub struct Process(Arc<Running>);
 
     impl Process {
         /// Wait for the game to close; its exit code.
         pub async fn wait(&self) -> Option<i32> {
             let h = self.0.clone();
             tokio::task::spawn_blocking(move || unsafe {
-                WaitForSingleObject(h.0, INFINITE);
+                WaitForSingleObject(h.handle.0, INFINITE);
                 let mut code = 0u32;
-                (GetExitCodeProcess(h.0, &mut code) != 0).then_some(code as i32)
+                (GetExitCodeProcess(h.handle.0, &mut code) != 0).then_some(code as i32)
             })
             .await
             .ok()
@@ -1202,7 +1328,7 @@ mod win {
         }
 
         pub fn kill(&self) {
-            unsafe { TerminateProcess(self.0 .0, 1) };
+            unsafe { TerminateProcess(self.0.handle.0, 1) };
         }
     }
 
@@ -1231,12 +1357,16 @@ mod win {
         }
         make_dirs(paths, access)?;
         grant_all(paths, sid.0, access)?;
+        // Before the game starts, so it can hold the mouse from the first frame.
+        let cursor = cursor::Grant::take(sid.0);
 
         // No capabilities at all: Windows keeps the game off every network.
         let wanted: &[&str] = if access.network { CAPABILITIES } else { &[] };
         let caps: Vec<LocalSid> = wanted.iter().map(|s| string_sid(s)).collect::<Result<_>>()?;
         let mut cap_attrs: Vec<SID_AND_ATTRIBUTES> = caps.iter().map(|c| SID_AND_ATTRIBUTES { Sid: c.0, Attributes: SE_GROUP_ENABLED }).collect();
-        let security = SECURITY_CAPABILITIES { AppContainerSid: sid.0, Capabilities: cap_attrs.as_mut_ptr(), CapabilityCount: cap_attrs.len() as u32, Reserved: 0 };
+        // Windows refuses an empty list that isn't null.
+        let cap_ptr = if cap_attrs.is_empty() { std::ptr::null_mut() } else { cap_attrs.as_mut_ptr() };
+        let security = SECURITY_CAPABILITIES { AppContainerSid: sid.0, Capabilities: cap_ptr, CapabilityCount: cap_attrs.len() as u32, Reserved: 0 };
 
         // The game's ends of the pipes are inherited; ours aren't.
         let (in_r, in_w) = pipe()?;
@@ -1329,7 +1459,7 @@ mod win {
                 std::mem::forget(h);
                 Box::new(tokio::fs::File::from_std(std::fs::File::from_raw_handle(raw as _))) as Box<dyn tokio::io::AsyncRead + Send + Unpin>
             };
-            Ok(Spawned { pid: pi.dwProcessId, stdout: take(out_r), stderr: take(err_r), process: Process(Arc::new(Owned(pi.hProcess))) })
+            Ok(Spawned { pid: pi.dwProcessId, stdout: take(out_r), stderr: take(err_r), process: Process(Arc::new(Running { handle: Owned(pi.hProcess), _cursor: cursor })) })
         }
     }
 }
@@ -1570,6 +1700,87 @@ mod tests {
         assert!(out.contains("allowed-ok"), "{out}");
         assert!(!out.contains("hidden-leaked"), "{out}");
         assert!(out.contains("denied"), "{out}");
+    }
+    /// Run inside the container by the test below: a window in front, like
+    /// the game's, then moves and holds the cursor and says whether it worked.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn cursor_probe() {
+        use windows_sys::Win32::Foundation::{POINT, RECT};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            ClipCursor, CreateWindowExW, DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow, PeekMessageW, SetCursorPos, SetForegroundWindow, MSG, PM_REMOVE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+        if std::env::var("PEAK_CURSOR_PROBE").is_err() {
+            return;
+        }
+        unsafe {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let title: Vec<u16> = "Peak cursor test\0".encode_utf16().collect();
+            let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 200, 200, 320, 200, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            SetForegroundWindow(hwnd);
+            let mut msg: MSG = std::mem::zeroed();
+            for _ in 0..20 {
+                while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&msg);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            let front = GetForegroundWindow() == hwnd;
+
+            let mut start = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut start);
+            let (x, y) = (start.x + 7, start.y + 5);
+            let set = SetCursorPos(x, y) != 0;
+            let mut now = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut now);
+            SetCursorPos(start.x, start.y);
+            let r = RECT { left: start.x - 50, top: start.y - 50, right: start.x + 50, bottom: start.y + 50 };
+            let clip = ClipCursor(&r) != 0;
+            ClipCursor(std::ptr::null());
+            DestroyWindow(hwnd);
+            println!("PROBE front={front} set={set} moved={} clip={clip}", now.x == x && now.y == y);
+        }
+    }
+    /// Minecraft 1.12 and older (LWJGL 2) turns the camera by putting the
+    /// cursor back in the middle of the window. If a protected game can't,
+    /// the camera spins. Needs a desktop, and moves the mouse a few pixels.
+    /// `cargo test --lib -- --ignored --nocapture protected_game_can_move`
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore]
+    async fn protected_game_can_move_the_cursor() {
+        use tokio::io::AsyncReadExt;
+        let root = std::env::temp_dir().join(format!("peak-cursor-test-{}", std::process::id()));
+        let paths = Paths { root: root.clone() };
+        let work = root.join("work");
+        // A copy of this test program somewhere the container can be given
+        // without an OK from Windows.
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("probe.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        // Offline, which also checks a game with no network starts at all.
+        let access = Access { read: vec![bin.clone()], write: vec![work.clone()], network: false };
+        let env = environment(&paths, "test", std::env::vars(), &[("PEAK_CURSOR_PROBE".into(), "1".into())]);
+        let args: Vec<String> = ["--exact", "launcher::protect::tests::cursor_probe", "--ignored", "--nocapture"].iter().map(|s| s.to_string()).collect();
+        let mut sp = spawn(&paths, &exe, &args, &env, &work, &access).await.unwrap();
+        let mut out = String::new();
+        sp.stdout.read_to_string(&mut out).await.unwrap();
+        sp.stderr.read_to_string(&mut out).await.unwrap();
+        sp.process.wait().await;
+        let sid = win::container_sid().unwrap();
+        let while_running = win::cursor::allowed(sid.0);
+        drop(sp);
+        let after = win::cursor::allowed(sid.0);
+        revoke_all(&paths).await.unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        println!("{out}");
+        assert!(out.contains("front=true"), "the test window didn't come to the front: {out}");
+        assert!(out.contains("moved=true") && out.contains("clip=true"), "{out}");
+        assert!(while_running, "a running game should be allowed to move the cursor");
+        assert!(!after, "the right should go when the game closes");
     }
     /// Starts real Minecraft 1.21.4 with protected play, from a test folder
     /// holding a copy of the game files, and waits for the title screen.
