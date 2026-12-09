@@ -520,7 +520,7 @@ pub fn list_backups(paths: &Paths, inst: &str, folder: &str) -> Vec<Backup> {
             Some(Backup { auto: file_name.ends_with("-auto.zip"), file_name, created, size: meta.len() })
         })
         .collect();
-    out.sort_by(|a, b| b.created.cmp(&a.created));
+    out.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| b.file_name.cmp(&a.file_name)));
     out
 }
 
@@ -569,7 +569,9 @@ pub fn backup(paths: &Paths, inst: &str, folder: &str, auto: bool, keep: usize) 
     }
     zip_world(&world, &dir.join(&file_name))?;
     if auto {
-        for old in list_backups(paths, inst, folder).into_iter().filter(|b| b.auto).skip(keep.max(1)) {
+        // Never the one just made: backups made close together can share a
+        // timestamp, so it isn't always first in the list.
+        for old in list_backups(paths, inst, folder).into_iter().filter(|b| b.auto && b.file_name != file_name).skip(keep.max(1) - 1) {
             let _ = std::fs::remove_file(dir.join(old.file_name));
         }
     }
