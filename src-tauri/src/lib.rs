@@ -43,6 +43,8 @@ pub struct AppState {
     /// Recent console output per instance, so a console window opened later
     /// can show what was already printed.
     logs: Mutex<HashMap<String, VecDeque<LogLine>>>,
+    /// Console lines waiting to be sent to the windows.
+    pending_logs: Mutex<Vec<LogEvent>>,
 }
 
 const LOG_LIMIT: usize = 5000;
@@ -53,10 +55,12 @@ struct LogLine {
     stream: &'static str,
 }
 
-/// Record a console line and send it to every open window.
+/// Record a console line and send it to every open window. Lines go out in
+/// batches a few times a second: a game printing thousands of lines a second
+/// would otherwise keep the windows busy redrawing.
 fn push_log(app: &AppHandle, id: &str, line: String, stream: &'static str) {
+    let state = app.state::<AppState>();
     {
-        let state = app.state::<AppState>();
         let mut logs = state.logs.lock().unwrap();
         let list = logs.entry(id.to_string()).or_default();
         list.push_back(LogLine { line: line.clone(), stream });
@@ -64,7 +68,16 @@ fn push_log(app: &AppHandle, id: &str, line: String, stream: &'static str) {
             list.pop_front();
         }
     }
-    let _ = app.emit("game-log", LogEvent { instance_id: id.to_string(), line, stream });
+    let mut pending = state.pending_logs.lock().unwrap();
+    pending.push(LogEvent { instance_id: id.to_string(), line, stream });
+    if pending.len() == 1 {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let batch = std::mem::take(&mut *app.state::<AppState>().pending_logs.lock().unwrap());
+            let _ = app.emit("game-logs", batch);
+        });
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -423,8 +436,7 @@ async fn launch_instance(app: AppHandle, state: State<'_, AppState>, id: String,
             let window_seen = window_seen.clone();
             let refused = refused.clone();
             tokio::spawn(async move {
-                let mut lines = BufReader::new(pipe).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
+                let show = |line: String| {
                     if window::looks_like_window_opened(&line) {
                         window_seen.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -436,7 +448,13 @@ async fn launch_instance(app: AppHandle, state: State<'_, AppState>, id: String,
                             RefusedEvent { instance_id: id.clone(), path: folder.to_string_lossy().into_owned() },
                         );
                     }
+                };
+                let mut lines = BufReader::new(pipe).lines();
+                let mut reader = launcher::gamelog::Reader::default();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    reader.feed(line).into_iter().for_each(&show);
                 }
+                reader.flush().into_iter().for_each(&show);
             });
         }
     }
@@ -2326,6 +2344,7 @@ pub fn run() {
                 pids: Mutex::new(HashMap::new()),
                 installing: Mutex::new(HashSet::new()),
                 logs: Mutex::new(HashMap::new()),
+                pending_logs: Mutex::new(Vec::new()),
             });
             Ok(())
         })

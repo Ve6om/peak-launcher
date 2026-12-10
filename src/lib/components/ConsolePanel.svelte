@@ -81,35 +81,44 @@
   let killTimer: ReturnType<typeof setTimeout> | undefined;
 
   interface Row {
+    /** Unique per line, so the list is matched up line by line: new output
+     *  only draws the new lines, even after old ones are dropped. */
+    id: number;
     text: string;
     stream: LogLine['stream'];
     segs: Segment[] | null;
     warn: boolean;
     err: boolean;
   }
+  let nextId = 0;
 
-  // Parsed lines are cached by their raw text, so new output doesn't re-parse the whole log.
-  // Streamer mode changes what a line shows, so it starts a fresh cache.
-  const cache = $derived.by(() => {
+  // Parsed text is cached by the raw line (games repeat themselves a lot), and
+  // each line keeps its row, so new output doesn't redo the whole log.
+  // Streamer mode changes what a line shows, so it starts fresh caches.
+  const caches = $derived.by(() => {
     streaming();
-    return new Map<string, Omit<Row, 'stream'>>();
+    return { text: new Map<string, Omit<Row, 'stream' | 'id'>>(), rows: new WeakMap<LogLine, Row>() };
   });
   function row(l: LogLine): Row {
-    let r = cache.get(l.line);
-    if (!r) {
+    let r = caches.rows.get(l);
+    if (r) return r;
+    let p = caches.text.get(l.line);
+    if (!p) {
       const line = shownLogLine(l.line);
       const segs = parseColors(line);
       const text = segs ? segs.map((x) => x.text).join('') : line;
-      r = {
+      p = {
         text,
         segs: segs && segs.some((x) => x.style) ? segs : null,
         warn: /\bWARN/.test(text),
         err: /\b(ERROR|FATAL)|Exception/.test(text)
       };
-      if (cache.size > 20000) cache.clear();
-      cache.set(l.line, r);
+      if (caches.text.size > 20000) caches.text.clear();
+      caches.text.set(l.line, p);
     }
-    return { ...r, stream: l.stream };
+    r = { ...p, id: nextId++, stream: l.stream };
+    caches.rows.set(l, r);
+    return r;
   }
 
   const rows = $derived(logs.map(row));
@@ -212,7 +221,7 @@
   </div>
 
   <div class="log" class:nowrap={!wrap} bind:this={el} {onscroll}>
-    {#each shown as l, i (i)}
+    {#each shown as l (l.id)}
       <!-- One line on purpose: lines keep their whitespace. -->
       <div class="line {l.stream}" class:warn={l.warn} class:err={l.err}>{#if needle}{#each pieces(l.text, needle) as p, j (j)}{#if p.hit}<mark>{p.t}</mark>{:else}{p.t}{/if}{/each}{:else if l.segs}{#each l.segs as seg, j (j)}<span style={seg.style || undefined}>{seg.text}</span>{/each}{:else}{l.text}{/if}</div>
     {:else}
@@ -397,6 +406,12 @@
     white-space: pre-wrap;
     word-break: break-all;
     color: #c4c9d8;
+  }
+  /* Lines out of view aren't laid out, which keeps a full console cheap.
+     Not without wrapping: it would clip lines wider than the panel. */
+  .log:not(.nowrap) .line {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 19px;
   }
   .nowrap .line {
     white-space: pre;

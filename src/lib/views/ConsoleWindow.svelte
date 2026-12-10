@@ -10,7 +10,8 @@
 
   let { instanceId }: { instanceId: string } = $props();
 
-  let logs = $state<LogLine[]>([]);
+  // Raw: lines never change, so there's no need to watch inside each one.
+  let logs = $state.raw<LogLine[]>([]);
   let running = $state(false);
   let pinned = $state(false);
   let notice = $state<{ kind: 'info' | 'error'; text: string } | null>(null);
@@ -35,10 +36,12 @@
       logs = history;
 
       stops.push(
-        await on<LogLine & { instanceId: string }>('game-log', (l) => {
-          if (l.instanceId !== instanceId) return;
-          logs.push({ line: l.line, stream: l.stream });
-          if (logs.length > 5000) logs.splice(0, logs.length - 5000);
+        await on<(LogLine & { instanceId: string })[]>('game-logs', (batch) => {
+          const mine = batch.filter((l) => l.instanceId === instanceId).map((l) => ({ line: l.line, stream: l.stream }));
+          if (!mine.length) return;
+          const next = logs.concat(mine);
+          // Trimmed in chunks, like the main window.
+          logs = next.length > 5500 ? next.slice(-5000) : next;
         }),
         await on<{ instanceId: string }>('game-log-reset', (e) => {
           if (e.instanceId === instanceId) logs = [];
