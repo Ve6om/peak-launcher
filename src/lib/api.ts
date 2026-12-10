@@ -1459,13 +1459,13 @@ const mock = (() => {
         if (!inst.installed) await fakeInstall(a.id);
         running.add(a.id);
         emit('game-log-reset', { instanceId: a.id });
-        emit('game-log', { instanceId: a.id, line: `[Peak] Launching ${inst.name} (${inst.gameVersion})`, stream: 'launcher' } satisfies LogLine & { instanceId: string });
+        emit('game-logs', [{ instanceId: a.id, line: `[Peak] Launching ${inst.name} (${inst.gameVersion})`, stream: 'launcher' }] satisfies (LogLine & { instanceId: string })[]);
         emit('game-state', { instanceId: a.id, state: 'running', exitCode: null });
         if (inst.protection === 'on')
           setTimeout(() => emit('protection-refused', { instanceId: a.id, path: 'C:/Users/PeakPlayer/Documents/Schematics' }), 1500);
         instances = instances.map((i) => (i.id === a.id ? { ...i, lastPlayed: new Date().toISOString() } : i));
         logs.forEach((line, n) =>
-          setTimeout(() => emit('game-log', { instanceId: a.id, line, stream: line.includes('WARN') ? 'stderr' : 'stdout' }), 300 * (n + 1))
+          setTimeout(() => emit('game-logs', [{ instanceId: a.id, line, stream: line.includes('WARN') ? 'stderr' : 'stdout' }]), 300 * (n + 1))
         );
         return;
       }

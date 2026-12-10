@@ -489,22 +489,27 @@ export async function init() {
     const list = app.refused[r.instanceId] ?? [];
     if (!list.includes(r.path)) app.refused[r.instanceId] = [...list, r.path];
   });
-  await on<LogLine & { instanceId: string }>('game-log', (l) => {
-    const list = (app.logs[l.instanceId] ??= []);
-    list.push(new Line(l.line, l.stream));
-    // Keep the newest lines, like the pop-out console and Peak's own copy.
-    // Trimmed in batches so a chatty game doesn't shift the list every line.
-    if (list.length > MAX_LOG_LINES + 500) list.splice(0, list.length - MAX_LOG_LINES);
-    // A load error while the game is still open (e.g. behind Fabric's error
-    // window): explain it now, once the whole message has been printed.
-    if (app.modSearches[l.instanceId]) {
-      // Mid-search: the search asks about it when the game closes.
-      if (LOAD_ERROR.test(l.line)) loadErrorSeen[l.instanceId] = true;
-    } else if (!crashShown[l.instanceId] && LOAD_ERROR.test(l.line)) {
-      clearTimeout(crashTimers[l.instanceId]);
-      crashTimers[l.instanceId] = setTimeout(() => showCrashHelp(l.instanceId), 1500);
+  await on<(LogLine & { instanceId: string })[]>('game-logs', (batch) => {
+    const byInstance: Record<string, Line[]> = {};
+    for (const l of batch) {
+      (byInstance[l.instanceId] ??= []).push(new Line(l.line, l.stream));
+      // A load error while the game is still open (e.g. behind Fabric's error
+      // window): explain it now, once the whole message has been printed.
+      if (app.modSearches[l.instanceId]) {
+        // Mid-search: the search asks about it when the game closes.
+        if (LOAD_ERROR.test(l.line)) loadErrorSeen[l.instanceId] = true;
+      } else if (!crashShown[l.instanceId] && LOAD_ERROR.test(l.line)) {
+        clearTimeout(crashTimers[l.instanceId]);
+        crashTimers[l.instanceId] = setTimeout(() => showCrashHelp(l.instanceId), 1500);
+      }
     }
-    if (list.length > 5000) list.splice(0, list.length - 5000);
+    for (const [id, lines] of Object.entries(byInstance)) {
+      const list = (app.logs[id] ??= []);
+      for (const l of lines) list.push(l);
+      // Keep the newest lines, like the pop-out console and Peak's own copy.
+      // Trimmed in chunks so a chatty game doesn't shift the list every time.
+      if (list.length > MAX_LOG_LINES + 500) list.splice(0, list.length - MAX_LOG_LINES);
+    }
   });
   await on<{ instanceId: string; open: boolean }>('console-window', (e) => {
     if (e.open) app.poppedOut[e.instanceId] = true;
