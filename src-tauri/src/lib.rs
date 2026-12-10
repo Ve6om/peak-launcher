@@ -2244,11 +2244,26 @@ fn linux_webview_workarounds() {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// Whether another copy of Peak is open (this one will hand over to it).
+#[cfg(windows)]
+fn other_peak_running() -> bool {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    let Some(me) = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_os_string())) else { return false };
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let own = sysinfo::get_current_pid().ok();
+    sys.processes().values().any(|p| Some(p.pid()) != own && p.name() == me.as_os_str())
+}
+
 pub fn run() {
     // Started by Peak itself, as administrator, for protected play's one-time setup.
     if let Some(code) = launcher::protect::admin_helper() {
         std::process::exit(code);
     }
+    // A protected game's mouse right left behind when Peak was closed
+    // mid-game. The kind 0.1.38 gave stops this window from drawing at all.
+    #[cfg(windows)]
+    launcher::protect::clear_cursor_grants(!other_peak_running());
     #[cfg(target_os = "linux")]
     linux_webview_workarounds();
     tauri::Builder::default()

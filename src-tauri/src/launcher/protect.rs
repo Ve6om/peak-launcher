@@ -490,6 +490,16 @@ pub async fn decide(paths: &Paths, inst: &super::instances::Instance, settings: 
     }
 }
 
+/// Take back the mouse-cursor right a protected game had if Peak closed
+/// while it ran. `ours` is false when another copy of Peak is running, whose
+/// game may still need it. Call before any window opens.
+pub fn clear_cursor_grants(ours: bool) {
+    #[cfg(windows)]
+    win::cursor::clear_leftovers(ours);
+    #[cfg(not(windows))]
+    let _ = ours;
+}
+
 #[cfg(windows)]
 pub use win::{admin_helper, allow_once, has_windows_ok, needs_windows_ok, revoke_all, spawn, undo_once, Process};
 
@@ -775,7 +785,7 @@ mod win {
     }
 
     /// A SID from ConvertStringSidToSid (freed with LocalFree).
-    struct LocalSid(PSID);
+    pub(super) struct LocalSid(pub(super) PSID);
     impl Drop for LocalSid {
         fn drop(&mut self) {
             unsafe { LocalFree(self.0 as _) };
@@ -797,7 +807,7 @@ mod win {
         Ok(ContainerSid(sid))
     }
 
-    fn string_sid(s: &str) -> Result<LocalSid> {
+    pub(super) fn string_sid(s: &str) -> Result<LocalSid> {
         let mut sid: PSID = std::ptr::null_mut();
         if unsafe { ConvertStringSidToSidW(wide(s).as_ptr(), &mut sid) } == 0 {
             return Err(last_error("capability"));
@@ -1197,12 +1207,20 @@ mod win {
     /// Minecraft 1.12 and older (LWJGL 2) can't keep the cursor in the middle
     /// of the window and the camera spins. Protected games get just that
     /// right while one is running; it goes when the last one closes.
+    ///
+    /// The right goes to a capability only protected games carry, not to the
+    /// container itself: with an entry for a container on the desktop
+    /// session, every Chromium-based program (Peak's own window included)
+    /// fails to start its GPU process.
     pub(super) mod cursor {
         use super::*;
         use std::sync::Mutex;
         use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SetSecurityInfo, SE_WINDOW_OBJECT};
         use windows_sys::Win32::System::StationsAndDesktops::{CloseWindowStation, GetProcessWindowStation, GetUserObjectInformationW, OpenWindowStationW, UOI_NAME};
 
+        /// DeriveCapabilitySidsFromName("peakProtectedPlayCursor"). Always the
+        /// same, so a grant left behind can be found and taken back.
+        pub const CAPABILITY: &str = "S-1-15-3-1024-3883835813-1875142540-3809084214-1854078334-2509553184-568253387-2173977531-1510381177";
         // WINSTA_READATTRIBUTES | WINSTA_WRITEATTRIBUTES
         const CURSOR_RIGHTS: u32 = 0x2 | 0x10;
         const READ_CONTROL: u32 = 0x0002_0000;
@@ -1214,9 +1232,9 @@ mod win {
         pub struct Grant;
 
         impl Grant {
-            pub fn take(sid: PSID) -> Grant {
+            pub fn take() -> Grant {
                 let mut games = GAMES.lock().unwrap_or_else(|e| e.into_inner());
-                if let Err(e) = set(sid, false) {
+                if let Err(e) = string_sid(CAPABILITY).and_then(|cap| set(cap.0, false)) {
                     // The game still runs; only older versions' mouse look suffers.
                     eprintln!("protected play: couldn't allow the cursor: {e}");
                 }
@@ -1232,13 +1250,28 @@ mod win {
                 if *games > 0 {
                     return;
                 }
-                if let Ok(sid) = container_sid() {
-                    let _ = set(sid.0, true);
+                if let Ok(cap) = string_sid(CAPABILITY) {
+                    let _ = set(cap.0, true);
                 }
             }
         }
 
-        /// Whether the container may move the cursor right now.
+        /// Take back a grant left behind when Peak was closed mid-game (or
+        /// killed), including 0.1.38's grant to the container itself, which
+        /// stops Peak's window from drawing. Run before any window opens.
+        pub fn clear_leftovers(ours: bool) {
+            if ours && let Ok(cap) = string_sid(CAPABILITY) {
+                let _ = set(cap.0, true);
+            }
+            // Without creating the container if it doesn't exist yet.
+            let mut sid: PSID = std::ptr::null_mut();
+            if unsafe { DeriveAppContainerSidFromAppContainerName(wide(CONTAINER).as_ptr(), &mut sid) } == 0 {
+                let sid = ContainerSid(sid);
+                let _ = set(sid.0, true);
+            }
+        }
+
+        /// Whether `sid` may move the cursor right now.
         #[cfg(test)]
         pub(in crate::launcher::protect) fn allowed(sid: PSID) -> bool {
             with_station(READ_CONTROL, |station| unsafe {
@@ -1273,7 +1306,14 @@ mod win {
             result
         }
 
-        /// Give (or take back) the container's cursor right.
+        /// Leave the right behind the way 0.1.38 did when it was killed.
+        #[cfg(test)]
+        pub(in crate::launcher::protect) fn leave_old_grant() {
+            let sid = container_sid().unwrap();
+            set(sid.0, false).unwrap();
+        }
+
+        /// Give (or take back) `sid`'s cursor right.
         fn set(sid: PSID, revoke: bool) -> Result<()> {
             with_station(READ_CONTROL | WRITE_DAC, |station| unsafe {
                 let mut dacl: *mut ACL = std::ptr::null_mut();
@@ -1358,11 +1398,11 @@ mod win {
         make_dirs(paths, access)?;
         grant_all(paths, sid.0, access)?;
         // Before the game starts, so it can hold the mouse from the first frame.
-        let cursor = cursor::Grant::take(sid.0);
+        let cursor = cursor::Grant::take();
 
-        // No capabilities at all: Windows keeps the game off every network.
+        // No network capabilities: Windows keeps the game off every network.
         let wanted: &[&str] = if access.network { CAPABILITIES } else { &[] };
-        let caps: Vec<LocalSid> = wanted.iter().map(|s| string_sid(s)).collect::<Result<_>>()?;
+        let caps: Vec<LocalSid> = wanted.iter().chain(&[cursor::CAPABILITY]).map(|s| string_sid(s)).collect::<Result<_>>()?;
         let mut cap_attrs: Vec<SID_AND_ATTRIBUTES> = caps.iter().map(|c| SID_AND_ATTRIBUTES { Sid: c.0, Attributes: SE_GROUP_ENABLED }).collect();
         // Windows refuses an empty list that isn't null.
         let cap_ptr = if cap_attrs.is_empty() { std::ptr::null_mut() } else { cap_attrs.as_mut_ptr() };
@@ -1770,10 +1810,13 @@ mod tests {
         sp.stdout.read_to_string(&mut out).await.unwrap();
         sp.stderr.read_to_string(&mut out).await.unwrap();
         sp.process.wait().await;
+        let cap = win::string_sid(win::cursor::CAPABILITY).unwrap();
         let sid = win::container_sid().unwrap();
-        let while_running = win::cursor::allowed(sid.0);
+        let while_running = win::cursor::allowed(cap.0);
         drop(sp);
-        let after = win::cursor::allowed(sid.0);
+        let after = win::cursor::allowed(cap.0);
+        // Nothing may name the container itself (see the cursor module).
+        assert!(!win::cursor::allowed(sid.0));
         revoke_all(&paths).await.unwrap();
         let _ = std::fs::remove_dir_all(&root);
         println!("{out}");
@@ -1782,6 +1825,20 @@ mod tests {
         assert!(while_running, "a running game should be allowed to move the cursor");
         assert!(!after, "the right should go when the game closes");
     }
+    /// A right left on the desktop session by a Peak that was killed mid-game
+    /// is gone after the next start. Changes the desktop's permissions for a
+    /// moment. `cargo test --lib -- --ignored clears_old_cursor_grant`
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn clears_old_cursor_grant() {
+        let sid = win::container_sid().unwrap();
+        win::cursor::leave_old_grant();
+        assert!(win::cursor::allowed(sid.0));
+        clear_cursor_grants(true);
+        assert!(!win::cursor::allowed(sid.0));
+    }
+
     /// Starts real Minecraft 1.21.4 with protected play, from a test folder
     /// holding a copy of the game files, and waits for the title screen.
     /// PEAK_LIVE_ROOT=<folder> cargo test --lib -- --ignored --nocapture protected_minecraft
