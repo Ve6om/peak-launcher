@@ -48,6 +48,7 @@
   import { untrack } from 'svelte';
   import ConsoleWindow from '$lib/views/ConsoleWindow.svelte';
   import { app, init, toast, errorText, pending } from '$lib/state.svelte';
+  import type { Instance } from '$lib/types';
   import { language } from '$lib/i18n.svelte';
 
   // Pop-out console windows load this same page with an instance id.
@@ -81,6 +82,28 @@
     void [social.on, activeAccount()?.id, app.running.join(), JSON.stringify(playingAt), streaming()];
     untrack(syncSocial);
   });
+
+  // Dialogs about one instance get the last instance they were opened for,
+  // not app.x itself: closing sets app.x to null, but the dialog stays up
+  // for its fade-out and would be handed null in the meantime.
+  function lastOf(get: () => Instance | null) {
+    let last = $state<Instance | null>(null);
+    $effect.pre(() => {
+      const v = get();
+      if (v) last = v;
+    });
+    return {
+      get value() {
+        return last;
+      }
+    };
+  }
+  const exporting = lastOf(() => app.exporting);
+  const serverPack = lastOf(() => app.serverPack);
+  const optimizing = lastOf(() => app.optimizing);
+  const sharing = lastOf(() => app.sharing);
+  const grouping = lastOf(() => app.grouping);
+  const packVersionFor = lastOf(() => app.packVersionFor);
 
   let main = $state<HTMLElement>();
   // Scroll back to the top when switching pages.
@@ -146,26 +169,26 @@
 {#if app.importing}
   <ImportDialog />
 {/if}
-{#if app.exporting}
-  <ExportDialog inst={app.exporting} />
+{#if app.exporting && exporting.value}
+  <ExportDialog inst={exporting.value} />
 {/if}
-{#if app.serverPack}
-  <ServerPackDialog inst={app.serverPack} />
+{#if app.serverPack && serverPack.value}
+  <ServerPackDialog inst={serverPack.value} />
 {/if}
 {#if app.javaPrompt}
   <JavaChoicePrompt />
 {/if}
-{#if app.optimizing}
-  <OptimizeDialog inst={app.optimizing} onclose={() => (app.optimizing = null)} />
+{#if app.optimizing && optimizing.value}
+  <OptimizeDialog inst={optimizing.value} onclose={() => (app.optimizing = null)} />
 {/if}
 {#if invite.current}
   <JoinInviteDialog />
 {/if}
-{#if app.sharing}
-  <ShareWithFriendDialog inst={app.sharing} onclose={() => (app.sharing = null)} />
+{#if app.sharing && sharing.value}
+  <ShareWithFriendDialog inst={sharing.value} onclose={() => (app.sharing = null)} />
 {/if}
-{#if app.grouping}
-  <GroupDialog inst={app.grouping} onclose={() => (app.grouping = null)} />
+{#if app.grouping && grouping.value}
+  <GroupDialog inst={grouping.value} onclose={() => (app.grouping = null)} />
 {/if}
 {#if app.modSearchFor}
   {#key app.modSearchFor}
@@ -175,8 +198,8 @@
 {#if app.crash}
   <CrashDialog instanceId={app.crash.instanceId} diagnosis={app.crash.diagnosis} onclose={() => (app.crash = null)} />
 {/if}
-{#if app.packVersionFor}
-  {@const inst = app.packVersionFor}
+{#if app.packVersionFor && packVersionFor.value}
+  {@const inst = packVersionFor.value}
   <Modal title={t('Modpack version')} subtitle={inst.name} width={600} onclose={() => (app.packVersionFor = null)}>
     <PackVersionPanel {inst} plain onchanged={() => (app.packVersionFor = null)} />
   </Modal>
