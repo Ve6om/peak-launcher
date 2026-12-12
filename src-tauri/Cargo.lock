@@ -3416,7 +3416,7 @@ dependencies = [
 
 [[package]]
 name = "peak-launcher"
-version = "0.1.40"
+version = "0.1.41"
 dependencies = [
  "arboard",
  "base64 0.22.1",
