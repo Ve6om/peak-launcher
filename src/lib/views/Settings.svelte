@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { DEMO_STOP } from '$lib/demo.svelte';
   import { t } from '$lib/i18n.svelte';
   import { fly } from 'svelte/transition';
   import Select from '$lib/components/Select.svelte';
@@ -169,6 +170,8 @@
       app.glowPreview = null;
       toast(t('Settings saved'), 'success');
     } catch (e) {
+      // The web demo doesn't keep changes: put the form back as it was.
+      if (e === DEMO_STOP) return reset();
       toast(errorText(e), 'error');
     }
   }

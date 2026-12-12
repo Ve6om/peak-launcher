@@ -64,7 +64,7 @@ import type {
   VersionManifest
 } from './types';
 import { demoStop, isDemo } from './demo.svelte';
-import { paintSkin } from './sampleSkins';
+import { paintSkin, paintCape } from './sampleSkins';
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -419,7 +419,8 @@ const mock = (() => {
     jvmPreset: 'none',
     useBundledJava: true,
     javaVendor: 'mojang',
-    javaVendorChosen: false,
+    // The demo skips the first-play Java question and goes straight to its download prompt.
+    javaVendorChosen: isDemo,
     sharedDefault: { keybinds: true, options: true, resourcepacks: false, shaderpacks: false },
     javaPath: '',
     windowWidth: 1280,
@@ -1567,21 +1568,21 @@ const mock = (() => {
         return { isAppImage: true, installed: false, upToDate: false } satisfies MenuStatus;
       case 'skin_wardrobe':
         await sleep(400);
-        return { skin: { png: sampleSkin(), model: 'classic' }, capes: [{ id: 'c1', name: 'Migrator', active: false, png: null }] } satisfies Wardrobe;
+        return { skin: { png: sampleSkin(), model: 'classic' }, capes: [{ id: 'c1', name: 'Migrator', active: false, png: paintCape() }] } satisfies Wardrobe;
       case 'skin_read_file':
         return sampleSkin('#c0392b');
       case 'skin_upload':
         await sleep(800);
-        return { skin: { png: sampleSkin('#c0392b'), model: a.model }, capes: [{ id: 'c1', name: 'Migrator', active: false, png: null }] } satisfies Wardrobe;
+        return { skin: { png: sampleSkin('#c0392b'), model: a.model }, capes: [{ id: 'c1', name: 'Migrator', active: false, png: paintCape() }] } satisfies Wardrobe;
       case 'skin_set_model':
         await sleep(500);
-        return { skin: { png: sampleSkin(), model: a.model }, capes: [{ id: 'c1', name: 'Migrator', active: false, png: null }] } satisfies Wardrobe;
+        return { skin: { png: sampleSkin(), model: a.model }, capes: [{ id: 'c1', name: 'Migrator', active: false, png: paintCape() }] } satisfies Wardrobe;
       case 'skin_reset':
         await sleep(500);
-        return { skin: null, capes: [{ id: 'c1', name: 'Migrator', active: false, png: null }] } satisfies Wardrobe;
+        return { skin: null, capes: [{ id: 'c1', name: 'Migrator', active: false, png: paintCape() }] } satisfies Wardrobe;
       case 'skin_set_cape':
         await sleep(500);
-        return { skin: { png: sampleSkin(), model: 'classic' }, capes: [{ id: 'c1', name: 'Migrator', active: a.capeId === 'c1', png: null }] } satisfies Wardrobe;
+        return { skin: { png: sampleSkin(), model: 'classic' }, capes: [{ id: 'c1', name: 'Migrator', active: a.capeId === 'c1', png: paintCape() }] } satisfies Wardrobe;
       case 'skin_history': {
         await sleep(200);
         const shirts: [string, 'classic' | 'slim'][] = [['#4b8fd6', 'classic'], ['#c0392b', 'slim'], ['#27ae60', 'classic'], ['#8e44ad', 'classic']];
@@ -1589,7 +1590,7 @@ const mock = (() => {
       }
       case 'skin_use_saved':
         await sleep(700);
-        return { skin: { png: sampleSkin('#27ae60'), model: a.model }, capes: [{ id: 'c1', name: 'Migrator', active: false, png: null }] } satisfies Wardrobe;
+        return { skin: { png: sampleSkin('#27ae60'), model: a.model }, capes: [{ id: 'c1', name: 'Migrator', active: false, png: paintCape() }] } satisfies Wardrobe;
       case 'skin_history_remove':
         return null;
       case 'player_skin':

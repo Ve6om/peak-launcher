@@ -39,8 +39,8 @@ const reasons: Record<string, DemoReason> = {
   serverpack_export: 'files',
   create_shortcut: 'files',
   storage_clean: 'files',
-  // Editing or removing things. Settings toggles still work (they're gone
-  // on reload anyway); everything else asks people to download.
+  // Editing or removing things, settings included.
+  save_settings: 'change',
   update_instance: 'change',
   delete_instance: 'change',
   instance_set_group: 'change',
