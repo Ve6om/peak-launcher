@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { base } from '$app/paths';
   import { t } from '$lib/i18n.svelte';
   import { Minus, Square, X, Gamepad2, EyeOff } from '@lucide/svelte';
   import { scale } from 'svelte/transition';
@@ -49,7 +50,7 @@
   <div class="brand" data-tauri-drag-region>
     <Logo size={18} />
     {#if wordmark}
-      <img class="wordmark" src="/wordmark.png" alt="Peak" data-tauri-drag-region onerror={() => (wordmark = false)} />
+      <img class="wordmark" src={`${base}/wordmark.png`} alt="Peak" data-tauri-drag-region onerror={() => (wordmark = false)} />
     {:else}
       <span data-tauri-drag-region>Peak <b>Launcher</b></span>
     {/if}

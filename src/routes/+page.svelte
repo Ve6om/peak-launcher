@@ -7,6 +7,8 @@
   import TitleBar from '$lib/components/TitleBar.svelte';
   import Sidebar from '$lib/components/Sidebar.svelte';
   import Toasts from '$lib/components/Toasts.svelte';
+  import DemoPrompt from '$lib/components/DemoPrompt.svelte';
+  import { isDemo } from '$lib/demo.svelte';
   import CreateInstance from '$lib/components/CreateInstance.svelte';
   import InstanceMenu from '$lib/components/InstanceMenu.svelte';
   import DeleteDialog from '$lib/components/DeleteDialog.svelte';
@@ -224,6 +226,7 @@
   <ManualPackDialog />
 {/if}
 <Toasts />
+{#if isDemo}<DemoPrompt />{/if}
 {/if}
 
 <style>
