@@ -10,7 +10,8 @@
     play: ['Download Peak to play', 'This is a demo running in your browser, so it can’t start Minecraft. Peak is free and takes about a minute to install.'],
     install: ['Download Peak to install this', 'This is a demo running in your browser, so nothing gets downloaded. In Peak, this installs everything for you, Java included.'],
     account: ['Download Peak to sign in', 'This is a demo running in your browser. Peak signs in with your Microsoft account, the same one Minecraft uses.'],
-    files: ['That needs the real app', 'This is a demo running in your browser, so it can’t touch files on your computer.']
+    files: ['That needs the real app', 'This is a demo running in your browser, so it can’t touch files on your computer.'],
+    change: ['Changes are off in the demo', 'This is a demo with made-up data, so it stays as it is. In Peak, everything here is yours to change.']
   };
 
   let last = $state<DemoReason>('play');

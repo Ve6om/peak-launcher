@@ -63,7 +63,8 @@ import type {
   Settings,
   VersionManifest
 } from './types';
-import { demoStop } from './demo.svelte';
+import { demoStop, isDemo } from './demo.svelte';
+import { paintSkin } from './sampleSkins';
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -576,10 +577,11 @@ const mock = (() => {
   /** Mock ids: Modrinth "p-name", CurseForge "cf:p-name". */
   const findMock = (id: string) => ALL_MOCK.find(([t]) => pid(t) === String(id).replace(/^cf:/, ''));
   const NEED_KEY = 'CurseForge needs an API key. Add yours in Settings > Integrations.';
-  /** In the preview, CurseForge needs a key in Settings just like the real app. */
+  /** In the preview, CurseForge needs a key in Settings just like the real app
+   *  (the website demo acts like the release build, which has one built in). */
   const sourced = <T extends { project_id: string }>(source: string, hits: T[]) => {
     if (source !== 'curseforge') return hits;
-    if (!settings.curseforgeApiKey.trim()) throw NEED_KEY;
+    if (!isDemo && !settings.curseforgeApiKey.trim()) throw NEED_KEY;
     return hits.map((h) => ({ ...h, project_id: 'cf:' + h.project_id }));
   };
   // A few mods on the first instance so the Content tab has something to show.
@@ -689,30 +691,8 @@ const mock = (() => {
     return structuredClone(social);
   }
 
-  function sampleSkin(shirt = '#4b8fd6'): string {
-    const c = document.createElement('canvas');
-    c.width = c.height = 64;
-    const g = c.getContext('2d')!;
-    const box = (x: number, y: number, w: number, h: number, color: string) => ((g.fillStyle = color), g.fillRect(x, y, w, h));
-    // head (all six faces), skin tone with hair on top/back
-    box(0, 0, 32, 16, '#c9956b');
-    box(8, 0, 8, 8, '#3b2a20');
-    box(0, 8, 32, 3, '#3b2a20');
-    box(24, 8, 8, 8, '#3b2a20');
-    // face details on the front (8..16, 8..16)
-    box(9, 12, 2, 1, '#ffffff');
-    box(13, 12, 2, 1, '#ffffff');
-    box(10, 12, 1, 1, '#3d6fd6');
-    box(14, 12, 1, 1, '#3d6fd6');
-    box(11, 14, 2, 1, '#8b5a3c');
-    // body, arms, legs
-    box(16, 16, 24, 16, shirt);
-    box(40, 16, 16, 16, '#c9956b');
-    box(32, 48, 16, 16, '#c9956b');
-    box(0, 16, 16, 16, '#2d3a66');
-    box(16, 48, 16, 16, '#2d3a66');
-    return c.toDataURL('image/png');
-  }
+  // Made-up skins; the key picks which one, the same one every time.
+  const sampleSkin = (key = ''): string => paintSkin(key);
   let loginCancelled = false;
   let mockMenu = false;
 
@@ -1769,7 +1749,7 @@ const mock = (() => {
       case 'app_info':
         return {
           version: '0.1.0',
-          devBuild: true,
+          devBuild: !isDemo,
           msConfigured: true,
           tokensEncrypted: true,
           os: 'windows',
@@ -1781,7 +1761,7 @@ const mock = (() => {
             { id: 'aikar', name: "Aikar's flags", description: 'A popular G1 set for large modpacks with lots of memory. Works on every Java version.', flags: '-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 ...' },
             { id: 'zgc', name: 'ZGC (low latency)', description: 'Very short pauses on newer Java (17+). Uses more memory; best with 8 GB or more. Older Minecraft on Java 8 falls back to Smooth (G1).', flags: '-XX:+UseZGC' }
           ],
-          curseforgeBuiltIn: false
+          curseforgeBuiltIn: isDemo
         } satisfies AppInfo;
       case 'get_settings':
         return settings;
