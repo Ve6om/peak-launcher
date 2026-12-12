@@ -193,3 +193,42 @@ export function paintSkin(key = ''): string {
   g.putImageData(img, 0, 0);
   return c.toDataURL('image/png');
 }
+
+/** A made-up cape (64x32 cape texture) so the cape picker has something to show. */
+export function paintCape(): string {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 32;
+  const g = c.getContext('2d')!;
+  const rand = seeded(7);
+  const px = (x: number, y: number, hex: string) => {
+    const [r, gr, b] = rgb(hex);
+    const k = 1 + (rand() - 0.5) * 0.08;
+    g.fillStyle = `rgb(${r * k},${gr * k},${b * k})`;
+    g.fillRect(x, y, 1, 1);
+  };
+  // Back panel (seen from behind), front panel, edges, top and bottom.
+  const panel = (ox: number, oy: number, mark: boolean) => {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 10; x++) {
+        const edge = x === 0 || x === 9 || y === 0 || y === 15;
+        let col = y < 8 ? '#2f9fb8' : '#257f98';
+        if (edge) col = '#c9eef5';
+        // A simple arrow pointing up, Peak's "onwards" mark.
+        if (mark && ((y === 5 && x >= 4 && x <= 5) || (y === 6 && x >= 3 && x <= 6) || (y >= 7 && y <= 10 && x >= 4 && x <= 5))) col = '#eaf7fa';
+        px(ox + x, oy + y, col);
+      }
+    }
+  };
+  panel(1, 1, false);
+  panel(12, 1, true);
+  for (let y = 1; y < 17; y++) {
+    px(0, y, '#c9eef5');
+    px(11, y, '#c9eef5');
+  }
+  for (let x = 1; x < 11; x++) {
+    px(x, 0, '#c9eef5');
+    px(x + 10, 0, '#257f98');
+  }
+  return c.toDataURL('image/png');
+}
