@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { base } from '$app/paths';
   import { t } from '$lib/i18n.svelte';
   // Logo for a content source. Modrinth and CurseForge use their official
   // brand marks (Simple Icons); FTB and Technic use their site icons.
@@ -8,7 +9,7 @@
   let { source, size = 28 }: { source: Source; size?: number } = $props();
 
   const svg = { modrinth: siModrinth, curseforge: siCurseforge } as const;
-  const img = { ftb: '/sources/ftb.png', technic: '/sources/technic.png' } as const;
+  const img = { ftb: `${base}/sources/ftb.png`, technic: `${base}/sources/technic.png` } as const;
 </script>
 
 <span class="logo" style:width="{size}px" style:height="{size}px" style:border-radius="{Math.round(size * 0.28)}px">

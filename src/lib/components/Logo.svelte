@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { base } from '$app/paths';
   let { size = 22 }: { size?: number } = $props();
 </script>
 
-<img src="/logo.png" width={size} height={size} alt="" draggable="false" />
+<img src={`${base}/logo.png`} width={size} height={size} alt="" draggable="false" />
 
 <style>
   img {

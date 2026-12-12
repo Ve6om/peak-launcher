@@ -1,11 +1,12 @@
 // Mod loader logos and colours, shared by every place that shows them.
+import { base } from '$app/paths';
 
 export const LOADER_ICONS: Record<string, string> = {
-  vanilla: '/loaders/vanilla.svg',
-  fabric: '/loaders/fabric.png',
-  quilt: '/loaders/quilt.png',
-  neoforge: '/loaders/neoforge.png',
-  forge: '/loaders/forge.png'
+  vanilla: `${base}/loaders/vanilla.svg`,
+  fabric: `${base}/loaders/fabric.png`,
+  quilt: `${base}/loaders/quilt.png`,
+  neoforge: `${base}/loaders/neoforge.png`,
+  forge: `${base}/loaders/forge.png`
 };
 
 /** Pixel-art logos, drawn sharp instead of blurred when scaled. */

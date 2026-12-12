@@ -1,4 +1,5 @@
 import { api, on, isTauri } from './api';
+import { DEMO_STOP, DEMO_TEXT } from './demo.svelte';
 import { view } from './visibility.svelte';
 import type { PeakLink } from './discover.svelte';
 import type {
@@ -247,6 +248,8 @@ export const isBusy = (id: string) => !!app.progress[id] && app.progress[id].sta
 
 let toastId = 0;
 export function toast(text: string, kind: Toast['kind'] = 'info', opts: { rage?: boolean } = {}) {
+  // The web demo already showed its own "download Peak" prompt.
+  if (text.includes(DEMO_STOP) || text.includes(DEMO_TEXT)) return;
   const id = ++toastId;
   app.toasts.push({ id, kind, text, rage: opts.rage });
   setTimeout(() => {
@@ -255,6 +258,7 @@ export function toast(text: string, kind: Toast['kind'] = 'info', opts: { rage?:
 }
 
 export function errorText(e: unknown) {
+  if (e === DEMO_STOP) return DEMO_TEXT;
   return typeof e === 'string' ? e : e instanceof Error ? e.message : t('Something went wrong');
 }
 

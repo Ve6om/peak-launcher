@@ -5,13 +5,19 @@
 import adapter from "@sveltejs/adapter-static";
 import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 
+// `npm run build:demo` builds the in-browser demo for peaklauncher.com/demo/.
+const demo = process.env.VITE_PEAK_DEMO === "1";
+
 /** @type {import('@sveltejs/kit').Config} */
 const config = {
   preprocess: vitePreprocess(),
   kit: {
     adapter: adapter({
+      pages: demo ? "build-demo" : "build",
+      assets: demo ? "build-demo" : "build",
       fallback: "index.html",
     }),
+    paths: { base: demo ? "/demo" : "" },
   },
 };
 

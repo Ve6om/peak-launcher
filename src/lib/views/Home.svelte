@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { base } from '$app/paths';
   import { t } from '$lib/i18n.svelte';
   import { Plus, Clock, Sparkles, ArrowRight, FolderInput } from '@lucide/svelte';
   import InstanceArt from '$lib/components/InstanceArt.svelte';
@@ -35,7 +36,7 @@
         {#if heroBanner}
           {#key heroBanner}<InstanceArt loader={hero.loader} image={heroBanner} />{/key}
         {:else if heroImg}
-          <img src="/hero.jpg" alt="" onerror={() => (heroImg = false)} />
+          <img src={`${base}/hero.jpg`} alt="" onerror={() => (heroImg = false)} />
         {:else}
           <InstanceArt loader={hero.loader} icon={instanceIcon(hero)} />
         {/if}
@@ -61,7 +62,7 @@
     </section>
   {:else}
     <section class="welcome glass rise" class:with-art={heroImg}>
-      {#if heroImg}<img class="welcome-bg" src="/hero.jpg" alt="" onerror={() => (heroImg = false)} />{/if}
+      {#if heroImg}<img class="welcome-bg" src={`${base}/hero.jpg`} alt="" onerror={() => (heroImg = false)} />{/if}
       <div class="welcome-icon"><Sparkles size={26} /></div>
       <h2>{t('Welcome to')} <span class="gradient-text">Peak</span></h2>
       <p>{t('Create an instance and we\'ll download the game, its assets and the right Java version for you. No setup needed.')}</p>

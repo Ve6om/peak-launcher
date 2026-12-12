@@ -1,6 +1,7 @@
 // Thin wrapper over Tauri commands. When the UI runs in a normal browser
 // (e.g. `npm run dev` without Tauri) it falls back to an in-memory mock so the
 // interface can be designed and tested without the Rust backend.
+import { base } from '$app/paths';
 import type {
   ShareManifest,
   ShareOutgoing,
@@ -62,6 +63,7 @@ import type {
   Settings,
   VersionManifest
 } from './types';
+import { demoStop } from './demo.svelte';
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -72,6 +74,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
     const { invoke } = await import('@tauri-apps/api/core');
     return invoke<T>(cmd, args);
   }
+  demoStop(cmd);
   return mock.call(cmd, args ?? {}) as Promise<T>;
 }
 
@@ -465,7 +468,7 @@ const mock = (() => {
     projectId: 'mock-pack',
     versionId: 'mv2',
     iconUrl: null,
-    bannerUrl: '/hero.jpg'
+    bannerUrl: `${base}/hero.jpg`
   };
   const running = new Set<string>();
 
@@ -739,7 +742,7 @@ const mock = (() => {
     ...l
   });
   const mockListings: Listing[] = [
-    listing({ id: 'l1', name: 'Peak Survival', address: 'play.peak-example.net', bannerUrl: '/hero.jpg', tagline: 'Land claims, shops and weekly events', description: 'A friendly survival server with land claims, player shops and a new season every few months.', tags: ['Survival', 'SMP', 'Economy'], votes: 1240, featured: true, verified: true, region: 'North America' }),
+    listing({ id: 'l1', name: 'Peak Survival', address: 'play.peak-example.net', bannerUrl: `${base}/hero.jpg`, tagline: 'Land claims, shops and weekly events', description: 'A friendly survival server with land claims, player shops and a new season every few months.', tags: ['Survival', 'SMP', 'Economy'], votes: 1240, featured: true, verified: true, region: 'North America' }),
     listing({ id: 'l2', name: 'Creative Plots', address: 'creative.example.org:25570', tagline: 'Build anything on your own plot', description: 'Claim a plot and build without limits. Weekly build contests.', tags: ['Creative', 'Building'], votes: 610 }),
     listing({ id: 'l3', name: 'Cobble Valley', address: 'cobble.example.invalid', tagline: 'Catch, battle and build with Cobblemon', description: 'A sample modded server. Play installs the pack, then joins.', tags: ['Cobblemon', 'Survival'], gameVersion: '1.21.1', loader: 'fabric', votes: 862, featured: true, pack: { projectId: 'cobble', name: 'Cobblemon Official Modpack', iconUrl: null } }),
     listing({ id: 'l4', name: 'Brass & Steam', address: 'brass.example.invalid', tagline: 'Build factories with Create', description: 'A sample modded server running Create.', tags: ['Create', 'Tech'], gameVersion: '1.21.1', loader: 'neoforge', votes: 540, region: 'Oceania', pack: { projectId: 'create', name: 'Create+', iconUrl: null } })
@@ -1215,8 +1218,8 @@ const mock = (() => {
           versionNumber: '14.0.0',
           projectId: a.projectId,
           versionId: a.versionId,
-          iconUrl: ftbPack ? '/sources/ftb.png' : null,
-          bannerUrl: ftbPack ? null : '/hero.jpg'
+          iconUrl: ftbPack ? `${base}/sources/ftb.png` : null,
+          bannerUrl: ftbPack ? null : `${base}/hero.jpg`
         };
         instances = [...instances, inst];
         setTimeout(async () => {
