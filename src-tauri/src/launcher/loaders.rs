@@ -66,6 +66,9 @@ pub async fn versions(loader: Loader, mc: &str) -> Result<Vec<LoaderVersion>> {
 /// Install the loader for `mc` and return the id of its version profile.
 /// Vanilla `mc` must already be installed.
 pub async fn install(paths: &Paths, loader: Loader, mc: &str, loader_version: &str, progress: &ProgressFn) -> Result<String> {
+    // Packs on the same loader version share its files and setup folder, so
+    // only one install sets it up at a time; the rest find it done.
+    let _one_at_a_time = super::keylock::lock(format!("loader:{loader:?}:{mc}:{loader_version}")).await;
     let id = match loader {
         Loader::Vanilla => return Ok(mc.to_string()),
         Loader::Fabric | Loader::Quilt => install_fabric_like(paths, loader, mc, loader_version).await?,
@@ -234,9 +237,19 @@ pub async fn forge_installer(paths: &Paths, loader: Loader, version: &str) -> Re
     let (base, name) = if loader == Loader::Forge { (FORGE_MAVEN, "forge") } else { (NEOFORGE_MAVEN, "neoforge") };
     let file = format!("{name}-{version}-installer.jar");
     let installer = paths.cache().join("installers").join(&file);
-    net::download_all(vec![Download::new(format!("{base}/{version}/{file}"), installer.clone(), None, None)], 1, |_| {})
-        .await
-        .map_err(|e| Error::msg(format!("Couldn't download the {name} installer: {e}")))?;
+    let _one_at_a_time = super::keylock::lock(format!("installer:{file}")).await;
+    let fetch = || async {
+        net::download_all(vec![Download::new(format!("{base}/{version}/{file}"), installer.clone(), None, None)], 1, |_| {})
+            .await
+            .map_err(|e| Error::msg(format!("Couldn't download the {name} installer: {e}")))
+    };
+    fetch().await?;
+    // There's no published hash to check it against, so make sure it opens:
+    // a damaged one is downloaded again instead of failing every install.
+    if !matches!(read_entry_async(&installer, "install_profile.json").await, Ok(Some(_))) {
+        let _ = tokio::fs::remove_file(&installer).await;
+        fetch().await?;
+    }
     Ok(installer)
 }
 
@@ -439,6 +452,7 @@ async fn run_processors(paths: &Paths, profile: &Value, installer: &Path, mc: &s
             // Java itself couldn't start, usually a damaged runtime file:
             // check every file, replace bad ones, and try once more.
             progress(install::InstallProgress { stage: "Repairing Java", done: 0, total: 0, bytes: 0 });
+            java::forget_verified(paths, &component).await;
             java::ensure_runtime(paths, &component, true, |_| {}).await?;
             out = run().await?;
         }

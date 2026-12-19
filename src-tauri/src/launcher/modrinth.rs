@@ -108,6 +108,48 @@ pub struct SearchResult {
     pub offset: u64,
 }
 
+/// A modpack's name and artwork (no particular version), for imports that
+/// only know its id.
+pub async fn pack_details(id: &str) -> Result<instances::PackInfo> {
+    let p = project(id).await?;
+    Ok(instances::PackInfo {
+        name: p.title,
+        project_id: Some(p.id),
+        banner_url: p.gallery.iter().find(|g| g.featured).or(p.gallery.first()).map(|g| g.url.clone()),
+        description: Some(p.description).filter(|d| !d.is_empty()),
+        icon_url: p.icon_url,
+        ..Default::default()
+    })
+}
+
+/// The modpack called exactly `name` that has a version for Minecraft `mc`,
+/// if there's exactly one.
+pub async fn find_pack(name: &str, mc: &str) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Hits {
+        hits: Vec<Hit>,
+    }
+    #[derive(Deserialize)]
+    struct Hit {
+        project_id: String,
+        title: String,
+    }
+    let facets = vec![vec!["project_type:modpack".to_string()], vec![format!("versions:{mc}")]];
+    let found: Hits = net::client()
+        .get(format!("{API}/search"))
+        .query(&[("query", name.to_string()), ("facets", serde_json::to_string(&facets)?), ("limit", "20".to_string())])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let exact: Vec<&Hit> = found.hits.iter().filter(|h| super::importer::same_pack_name(&h.title, name)).collect();
+    Ok(match exact.as_slice() {
+        [one] => Some(one.project_id.clone()),
+        _ => None,
+    })
+}
+
 pub async fn search(paths: &Paths, instance_id: &str, kind: Kind, query: &str, sort: &str, side: &str, offset: u32) -> Result<SearchResult> {
     let inst = instances::get(paths, instance_id).await?;
     let loaders = loaders_for(&inst, kind);

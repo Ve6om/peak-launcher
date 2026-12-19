@@ -30,6 +30,7 @@ export const BACKEND_TEXT = [
   'Unpacking modpack',
   'Copying modpack files',
   'Copying files',
+  'Waiting for other imports',
   'Done',
   'Mods',
   'Resource packs',

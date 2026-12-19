@@ -123,10 +123,18 @@ async fn download_one(d: &Download) -> Result<u64> {
     Err(last_err.unwrap_or_else(|| Error::msg("download failed")))
 }
 
+/// A temporary file next to `path`, unique to this download, so two installs
+/// fetching the same file at once (or `a.jar` and `a.json`) never share one.
+fn part_path(path: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    path.with_file_name(format!("{name}.{}-{}.part", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
+}
+
 async fn fetch_to(d: &Download) -> Result<u64> {
     use tokio::io::AsyncWriteExt;
     let resp = client().get(&d.url).send().await?.error_for_status()?;
-    let tmp = d.path.with_extension("part");
+    let tmp = part_path(&d.path);
     let mut file = tokio::fs::File::create(&tmp).await?;
     let mut hasher = Sha1::new();
     let mut written = 0u64;
@@ -146,7 +154,15 @@ async fn fetch_to(d: &Download) -> Result<u64> {
             return Err(Error::msg(format!("Checksum mismatch for {}", d.url)));
         }
     }
-    tokio::fs::rename(&tmp, &d.path).await?;
+    if let Err(e) = tokio::fs::rename(&tmp, &d.path).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        // Another install fetched the same file at the same moment and got
+        // there first (or the file is in use by a running game): fine, as
+        // long as what's there now is right.
+        if !is_valid(d).await {
+            return Err(e.into());
+        }
+    }
     #[cfg(unix)]
     if d.executable {
         use std::os::unix::fs::PermissionsExt;
@@ -195,4 +211,65 @@ where
 
     results.into_iter().collect::<Result<Vec<_>>>()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn temp_names_never_collide() {
+        let a = part_path(Path::new("/x/lib-1.0.jar"));
+        let b = part_path(Path::new("/x/lib-1.0.jar"));
+        let c = part_path(Path::new("/x/lib-1.0.json"));
+        assert_ne!(a, b, "two downloads of one file");
+        assert_ne!(a.with_extension(""), c.with_extension(""), "a.jar and a.json");
+        assert!(a.to_string_lossy().contains("lib-1.0.jar."));
+    }
+
+    /// Many installs fetching the same file at the same moment (what importing
+    /// dozens of packs at once does) all succeed and leave one good copy.
+    #[tokio::test]
+    async fn same_file_fetched_by_many_at_once() {
+        let body: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let sha = hex::encode(Sha1::digest(&body));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = body.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let served = served.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", served.len());
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    // Dribble it out so the downloads overlap.
+                    for chunk in served.chunks(20_000) {
+                        let _ = sock.write_all(chunk).await;
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                });
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("peak-net-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lib.jar");
+        let tasks: Vec<_> = (0..16)
+            .map(|_| {
+                let d = Download::new(format!("http://127.0.0.1:{port}/lib.jar"), path.clone(), Some(sha.clone()), None);
+                tokio::spawn(async move { fetch_to(&d).await })
+            })
+            .collect();
+        for t in tasks {
+            t.await.unwrap().expect("every download succeeds");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), body);
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+        assert_eq!(left.len(), 1, "no temp files left behind: {left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -493,6 +493,68 @@ fn collect(src: &Path, rel: &Path, only_top: Option<&[&str]>, out: &mut Vec<Path
     }
 }
 
+// ---------------------------------------------------------------- pack artwork
+
+/// Names that mean the same pack: case, spacing and punctuation aside, so
+/// "All the Mods 10" matches "All The Mods 10" but not "All the Mods 10 - Sky".
+pub fn same_pack_name(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let (a, b) = (norm(a), norm(b));
+    !a.is_empty() && a == b
+}
+
+/// Make an imported modpack look and behave like one installed from Peak: look
+/// up its icon, banner and description, and when the other launcher didn't
+/// say which pack it is, link it to the one modpack with exactly its name and
+/// Minecraft version (if there's exactly one). Returns whether anything changed.
+pub async fn complete_pack(inst: &mut Instance, cf: Option<&super::curseforge::Client>) -> bool {
+    match completed_pack(inst.pack.clone(), &inst.name, &inst.game_version, &inst.loader, cf).await {
+        Some(p) => {
+            inst.pack = Some(p);
+            true
+        }
+        None => false,
+    }
+}
+
+/// [`complete_pack`] without the instance: the filled-in pack, or None if
+/// there's nothing to add.
+async fn completed_pack(pack: Option<PackInfo>, name: &str, mc: &str, loader: &str, cf: Option<&super::curseforge::Client>) -> Option<PackInfo> {
+    use super::{curseforge, modrinth};
+    let details = |id: String| async move {
+        if curseforge::is_cf(&id) {
+            match cf {
+                Some(cf) => curseforge::pack_details(cf, &id).await.ok(),
+                None => None,
+            }
+        } else {
+            modrinth::pack_details(&id).await.ok()
+        }
+    };
+    match pack {
+        Some(p) if p.icon_url.is_some() || p.banner_url.is_some() => None,
+        Some(p) => {
+            let d = details(p.project_id.clone()?).await?;
+            Some(PackInfo { icon_url: d.icon_url, banner_url: d.banner_url, description: d.description, ..p })
+        }
+        None => {
+            // Plain vanilla isn't a modpack, and a renamed copy won't match.
+            if loader == "vanilla" {
+                return None;
+            }
+            let mut id = modrinth::find_pack(name, mc).await.ok().flatten();
+            if id.is_none() {
+                if let Some(cf) = cf {
+                    id = curseforge::find_pack(cf, name, mc).await.ok().flatten();
+                }
+            }
+            let d = details(id?).await?;
+            // The exact version isn't known, so Peak won't claim it's outdated.
+            Some(PackInfo { version_id: None, version_number: String::new(), ..d })
+        }
+    }
+}
+
 /// Create the Peak instance for a candidate (files are copied by [`copy_files`]).
 pub async fn create(paths: &Paths, c: &Candidate) -> Result<Instance> {
     let mut inst = instances::create(paths, &c.name, &c.game_version, &c.loader, c.loader_version.clone()).await?;
@@ -673,6 +735,29 @@ mod tests {
         assert!(names.contains(&"options.txt".to_string()));
         assert!(!names.iter().any(|n| n.starts_with("logs")));
         let _ = std::fs::remove_dir_all(src);
+    }
+
+    #[test]
+    fn pack_names_match_loosely_but_not_too_loosely() {
+        assert!(same_pack_name("All the Mods 10", "All The Mods 10"));
+        assert!(same_pack_name("Prominence II: Hasturian Era", "Prominence II - Hasturian Era"));
+        assert!(!same_pack_name("All the Mods 10", "All the Mods 10 - To the Sky"));
+        assert!(!same_pack_name("", ""));
+    }
+
+    /// Real lookups (network): run with --ignored.
+    #[tokio::test]
+    #[ignore]
+    async fn finds_well_known_packs_by_name() {
+        let id = super::super::modrinth::find_pack("Fabulously Optimized", "1.21.1").await.unwrap();
+        assert_eq!(id.as_deref(), Some("1KVo5zza"));
+        let p = completed_pack(None, "Fabulously Optimized", "1.21.1", "fabric", None).await.unwrap();
+        assert!(p.icon_url.is_some() && p.version_id.is_none());
+        assert!(completed_pack(None, "My own pack 123", "1.21.1", "fabric", None).await.is_none());
+        // A linked pack keeps its version and gains its art.
+        let linked = PackInfo { name: "FO".into(), project_id: Some("1KVo5zza".into()), version_id: Some("abc".into()), ..Default::default() };
+        let p = completed_pack(Some(linked), "x", "1.21.1", "fabric", None).await.unwrap();
+        assert_eq!((p.version_id.as_deref(), p.icon_url.is_some()), (Some("abc"), true));
     }
 
     #[test]

@@ -247,6 +247,7 @@
   "Copy seed": "Копировать сид",
   "Copy the servers saved in an instance's multiplayer list.": "Копирует серверы из списка сетевой игры сборки.",
   "Copying files": "Копирование файлов",
+  "Waiting for other imports": "Ожидание других импортов",
   "Copying modpack files": "Копирование файлов модпака",
   "Couldn't check for updates: {error}": "Не удалось проверить обновления: {error}",
   "Couldn't copy the link": "Не удалось скопировать ссылку",
