@@ -91,6 +91,21 @@ pub fn java_executable(paths: &Paths, component: &str) -> PathBuf {
 /// network access, which keeps launches instant and works offline. With
 /// `verify` true (installs and repairs) every file is checked against
 /// Mojang's checksums and damaged ones are downloaded again.
+/// Checked from top to bottom in the last few minutes (by another install
+/// that was waiting in line), so checking again would only repeat the work.
+fn recently_verified(marker: &Path) -> bool {
+    std::fs::metadata(marker)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < std::time::Duration::from_secs(600))
+}
+
+/// Make the next `ensure_runtime` check every file again, even if one just did.
+pub async fn forget_verified(paths: &Paths, component: &str) {
+    let _ = tokio::fs::remove_file(runtime_dir(paths, component).join(".peak-complete")).await;
+}
+
 pub async fn ensure_runtime<F>(paths: &Paths, component: &str, verify: bool, on_progress: F) -> Result<PathBuf>
 where
     F: Fn(net::Progress) + Send + Sync + 'static,
@@ -99,6 +114,12 @@ where
     let marker = dir.join(".peak-complete");
     let exe = java_executable(paths, component);
     if !verify && exe.exists() && marker.exists() {
+        return Ok(exe);
+    }
+    // Several installs often need the same Java at once: one checks and
+    // downloads it, the others wait and then find it ready.
+    let _one_at_a_time = super::keylock::lock(format!("java:{component}")).await;
+    if exe.exists() && marker.exists() && (!verify || recently_verified(&marker)) {
         return Ok(exe);
     }
 

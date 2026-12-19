@@ -13,6 +13,7 @@ pub mod install;
 pub mod instances;
 pub mod java;
 pub mod jvmflags;
+pub mod keylock;
 pub mod launch;
 pub mod loaders;
 pub mod logshare;

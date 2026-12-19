@@ -198,6 +198,7 @@ async fn extract_natives(jars: &[PathBuf], target: &Path) -> Result<()> {
     }
     let jars = jars.to_vec();
     let target = target.to_owned();
+    let _one_at_a_time = super::keylock::lock(format!("natives:{}", target.display())).await;
     tokio::task::spawn_blocking(move || -> Result<()> {
         std::fs::create_dir_all(&target)?;
         for jar in jars {
