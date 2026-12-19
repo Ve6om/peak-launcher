@@ -751,6 +751,43 @@ async fn pack_file(cf: &Client, id: &str, file_id: Option<&str>) -> Result<(u64,
     Ok((mid, m, file))
 }
 
+/// A modpack's name and artwork (no particular version), for imports that
+/// only know its id.
+pub async fn pack_details(cf: &Client, id: &str) -> Result<PackInfo> {
+    let mid = raw_id(id)?;
+    let m: CfMod = cf.get(&format!("/mods/{mid}"), &[]).await?;
+    Ok(PackInfo {
+        name: m.name.clone(),
+        project_id: Some(format!("{PREFIX}{mid}")),
+        banner_url: m.screenshots.first().map(|s| s.url.clone()),
+        description: Some(m.summary.clone()).filter(|d| !d.is_empty()),
+        icon_url: m.logo.as_ref().and_then(|l| l.thumbnail_url.clone().or(l.url.clone())),
+        ..Default::default()
+    })
+}
+
+/// The modpack called exactly `name` that has a file for Minecraft `mc`, if
+/// there's exactly one.
+pub async fn find_pack(cf: &Client, name: &str, mc: &str) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Page {
+        data: Vec<CfMod>,
+    }
+    let q: Vec<(&str, String)> = vec![
+        ("gameId", MINECRAFT.to_string()),
+        ("classId", class_id(None).to_string()),
+        ("searchFilter", name.to_string()),
+        ("gameVersion", mc.to_string()),
+        ("pageSize", "20".into()),
+    ];
+    let page: Page = cf.get_json("/mods/search", &q).await?;
+    let exact: Vec<&CfMod> = page.data.iter().filter(|m| super::importer::same_pack_name(&m.name, name)).collect();
+    Ok(match exact.as_slice() {
+        [one] => Some(format!("{PREFIX}{}", one.id)),
+        _ => None,
+    })
+}
+
 fn pack_info(mid: u64, m: &CfMod, file: &CfFile) -> PackInfo {
     PackInfo {
         name: m.name.clone(),

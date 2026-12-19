@@ -247,6 +247,7 @@
   "Copy seed": "复制种子",
   "Copy the servers saved in an instance's multiplayer list.": "复制实例多人游戏列表中保存的服务器。",
   "Copying files": "正在复制文件",
+  "Waiting for other imports": "正在等待其他导入",
   "Copying modpack files": "正在复制整合包文件",
   "Couldn't check for updates: {error}": "无法检查更新：{error}",
   "Couldn't copy the link": "无法复制链接",

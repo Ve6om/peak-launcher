@@ -247,6 +247,7 @@
   "Copy seed": "Copier la graine",
   "Copy the servers saved in an instance's multiplayer list.": "Copie les serveurs enregistrés dans la liste multijoueur d’une instance.",
   "Copying files": "Copie des fichiers",
+  "Waiting for other imports": "En attente des autres importations",
   "Copying modpack files": "Copie des fichiers du modpack",
   "Couldn't check for updates: {error}": "Impossible de rechercher les mises à jour : {error}",
   "Couldn't copy the link": "Impossible de copier le lien",

@@ -247,6 +247,7 @@
   "Copy seed": "Seed kopieren",
   "Copy the servers saved in an instance's multiplayer list.": "Kopiert die Server aus der Mehrspielerliste einer Instanz.",
   "Copying files": "Dateien werden kopiert",
+  "Waiting for other imports": "Wartet auf andere Importe",
   "Copying modpack files": "Modpack-Dateien werden kopiert",
   "Couldn't check for updates: {error}": "Updatesuche fehlgeschlagen: {error}",
   "Couldn't copy the link": "Link konnte nicht kopiert werden",

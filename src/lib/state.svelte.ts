@@ -474,6 +474,8 @@ export async function init() {
     import('./discover.svelte').then((m) => m.dropPendingJoin(e.instanceId, 'failed')).catch(() => {});
     refreshInstances();
   });
+  // An imported modpack picked up its icon and banner.
+  await on('instances-changed', () => refreshInstances());
   await on<InstallProgress>('install-progress', (p) => {
     app.progress[p.instanceId] = p;
     if (p.stage === 'Done') {

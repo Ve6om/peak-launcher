@@ -1249,18 +1249,29 @@ async fn import_inspect(path: String) -> Result<importer::Candidate> {
 #[tauri::command]
 async fn import_instances(app: AppHandle, state: State<'_, AppState>, candidates: Vec<importer::Candidate>) -> Result<Vec<Instance>> {
     let paths = state.paths.clone();
+    let cf = cf_client(&paths).await.ok().map(Arc::new);
+    // Importing dozens at once would mean dozens of installs fighting over
+    // the network and disk; a few at a time finish sooner.
+    static IMPORTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
     let mut created = Vec::new();
     for c in candidates {
         let inst = importer::create(&paths, &c).await?;
         created.push(inst.clone());
-        let (app2, paths2) = (app.clone(), paths.clone());
+        let (app2, paths2, cf) = (app.clone(), paths.clone(), cf.clone());
         tokio::spawn(async move {
             let mut inst = inst;
+            // Modpacks get their icon and banner, as if installed from Peak.
+            if importer::complete_pack(&mut inst, cf.as_deref()).await {
+                let _ = instances::save(&paths2, &inst).await;
+                let _ = app2.emit("instances-changed", ());
+            }
             let emitter = app2.clone();
             let id = inst.id.clone();
             let progress: ProgressFn = Arc::new(move |p: InstallProgress| {
                 let _ = emitter.emit("install-progress", InstallEvent { instance_id: id.clone(), progress: p });
             });
+            progress(InstallProgress { stage: "Waiting for other imports", done: 0, total: 0, bytes: 0 });
+            let _turn = IMPORTS.acquire().await;
             let result = async {
                 importer::copy_files(&paths2, &c, &inst, &progress).await?;
                 install_inner(&app2, &paths2, &mut inst).await
