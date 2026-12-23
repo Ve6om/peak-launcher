@@ -392,7 +392,8 @@ async fn launch_instance(app: AppHandle, state: State<'_, AppState>, id: String,
     let mut offline = false;
     let (mut game, pid, stdout, stderr) = if let Some(why) = protect {
         // Straight to Java: wrappers and GameMode would run outside the protection.
-        let args = launcher::protect::java_args(&paths, &id, &plan.java_args);
+        let opener = launcher::protect::java8_opener(&paths, &plan.java);
+        let args = launcher::protect::java_args(&paths, &id, opener.as_deref(), &plan.java_args);
         let shown = launch::LaunchPlan { program: plan.java.to_string_lossy().into_owned(), args: args.clone(), ..plan.clone() };
         log(format!("[Peak] Protected play is on ({why}). The game can only open its own folder and the game files it needs."), "launcher");
         log(format!("[Peak] {}", launch::redacted(&shown, account.access_token.as_deref())), "launcher");
@@ -403,9 +404,11 @@ async fn launch_instance(app: AppHandle, state: State<'_, AppState>, id: String,
         }
         refused = Some(launcher::protect::RefusedFolders::new(&paths, &plan.game_dir, &folders));
         offline = !network;
-        let access = launcher::protect::access_for(&paths, &id, &plan.game_dir, &plan.java, &folders, network);
+        let mut access = launcher::protect::access_for(&paths, &id, &plan.game_dir, &plan.java, &folders, network);
+        access.read.extend(opener);
         let env = launcher::protect::environment(&paths, &id, std::env::vars(), &plan.env);
         let sp = launcher::protect::spawn(&paths, &plan.java, &args, &env, &plan.game_dir, &access).await?;
+        open_links(app.clone(), id.clone(), sp.links, network);
         (Game::Protected(sp.process), Some(sp.pid), Some(sp.stdout), Some(sp.stderr))
     } else {
         log(format!("[Peak] {}", launch::redacted(&plan, account.access_token.as_deref())), "launcher");
@@ -528,6 +531,27 @@ async fn launch_instance(app: AppHandle, state: State<'_, AppState>, id: String,
         let _ = app2.emit("game-state", StateEvent { instance_id: id, state: "stopped", exit_code: code });
     });
     Ok(())
+}
+
+/// Open the web pages a protected game asks for, which it can't do itself.
+fn open_links(app: AppHandle, id: String, mut links: tokio::sync::mpsc::Receiver<String>, network: bool) {
+    use tauri_plugin_opener::OpenerExt;
+    tauri::async_runtime::spawn(async move {
+        let mut limit = launcher::protect::LinkLimit::default();
+        while let Some(link) = links.recv().await {
+            let note = match launcher::protect::safe_link(&link) {
+                None => format!("Didn't open {link}: only web pages can be opened from protected play."),
+                // An address can carry data out, so offline means no links either.
+                Some(url) if !network => format!("Didn't open {url}: this instance is kept offline."),
+                Some(url) if !limit.allow(std::time::Instant::now()) => format!("Didn't open {url}: too many links in the last minute."),
+                Some(url) => match app.opener().open_url(&url, None::<&str>) {
+                    Ok(()) => format!("Opened {url} in your browser."),
+                    Err(e) => format!("Couldn't open {url}: {e}"),
+                },
+            };
+            push_log(&app, &id, format!("[Peak] {note}"), "launcher");
+        }
+    });
 }
 
 /// A running game, started normally or with protected play.
