@@ -288,12 +288,14 @@ const NATIVE_EXTRACT: &[&str] = &["-Djna.tmpdir=", "-Dorg.lwjgl.system.SharedLib
 /// these), and native libraries are unpacked into protected play's own
 /// folder instead of the version's shared one, which a protected game may
 /// only read (otherwise a mod could leave a DLL there for a normal launch).
-pub fn java_args(paths: &Paths, id: &str, plan_args: &[String]) -> Vec<String> {
+/// `opener` is the folder from [`java8_opener`].
+pub fn java_args(paths: &Paths, id: &str, opener: Option<&Path>, plan_args: &[String]) -> Vec<String> {
     let natives = temp_dir(paths, id).join("natives");
     let mut args = vec![
         format!("-Duser.home={}", home_dir(paths, id).to_string_lossy()),
         format!("-Djava.io.tmpdir={}", temp_dir(paths, id).to_string_lossy()),
     ];
+    args.extend(opener.map(|dir| format!("-Xbootclasspath/p:{}", dir.to_string_lossy())));
     args.extend(plan_args.iter().map(|a| match NATIVE_EXTRACT.iter().find(|p| a.starts_with(**p)) {
         Some(p) => format!("{p}{}", natives.to_string_lossy()),
         None => a.clone(),
@@ -518,6 +520,83 @@ pub struct Spawned {
     pub stdout: Box<dyn tokio::io::AsyncRead + Send + Unpin>,
     pub stderr: Box<dyn tokio::io::AsyncRead + Send + Unpin>,
     pub process: Process,
+    /// Web links the game asked to open. Programs it starts are as shut in as
+    /// it is, so Peak has to open them (Windows only for now).
+    pub links: tokio::sync::mpsc::Receiver<String>,
+}
+
+// ---------------------------------------------------------------- web links
+
+/// Stands in for Java 8's own link opener; see java8/ for its source.
+const JAVA8_OPENER: &[u8] = include_bytes!("../../java8/sun/awt/windows/WDesktopPeer.class");
+
+/// Minecraft 1.12 and older ask Windows to open a link from inside the game's
+/// own process, where nobody can see it. For Java 8, puts a replacement in
+/// place that starts rundll32 like newer versions do, and returns the folder
+/// to put in front of Java's own classes.
+pub fn java8_opener(paths: &Paths, java: &Path) -> Option<PathBuf> {
+    let home = java.parent()?.parent()?;
+    // Only Java 8 and older have rt.jar (in a JDK it's under jre).
+    if !cfg!(windows) || !(home.join("lib").join("rt.jar").exists() || home.join("jre").join("lib").join("rt.jar").exists()) {
+        return None;
+    }
+    let dir = data_dir(paths).join("java8");
+    let file = dir.join("sun").join("awt").join("windows").join("WDesktopPeer.class");
+    if std::fs::read(&file).ok().as_deref() != Some(JAVA8_OPENER) {
+        std::fs::create_dir_all(file.parent()?).ok()?;
+        std::fs::write(&file, JAVA8_OPENER).ok()?;
+    }
+    Some(dir)
+}
+
+/// The link in `rundll32 url.dll,FileProtocolHandler <link>`, which is how
+/// Minecraft opens one on Windows.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn link_in_command(line: &str) -> Option<String> {
+    const CALL: &str = "url.dll,fileprotocolhandler";
+    let lower = line.to_ascii_lowercase();
+    let at = lower.find(CALL)?;
+    if !lower[..at].contains("rundll32") {
+        return None;
+    }
+    let link = line[at + CALL.len()..].trim().trim_matches('"').trim();
+    (!link.is_empty()).then(|| link.to_string())
+}
+
+/// Whether a link from a protected game may be opened, cleaned up. Any mod can
+/// ask, so only ordinary web pages count: no files, no other apps' links, and
+/// nothing on this computer or the home network.
+pub fn safe_link(link: &str) -> Option<String> {
+    if link.len() > 2048 {
+        return None;
+    }
+    let url = reqwest::Url::parse(link).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    // Plain numbers and one-word names are routers, NAS boxes and the like.
+    let numeric = host.starts_with('[') || host.parse::<std::net::Ipv4Addr>().is_ok();
+    let local = [".local", ".localhost", ".lan", ".home", ".internal", ".home.arpa"].iter().any(|e| host.ends_with(e));
+    (!numeric && !local && host.contains('.')).then(|| url.to_string())
+}
+
+/// Keeps a mod from burying the player in browser tabs.
+#[derive(Default)]
+pub struct LinkLimit(std::collections::VecDeque<std::time::Instant>);
+
+impl LinkLimit {
+    /// Whether another link may be opened now: five a minute.
+    pub fn allow(&mut self, now: std::time::Instant) -> bool {
+        while self.0.front().is_some_and(|t| now.duration_since(*t).as_secs() >= 60) {
+            self.0.pop_front();
+        }
+        let ok = self.0.len() < 5;
+        if ok {
+            self.0.push_back(now);
+        }
+        ok
+    }
 }
 
 /// Quote one argument the way Windows programs (and Java) split command lines.
@@ -721,6 +800,7 @@ mod unix {
             stdout: Box::new(stdout),
             stderr: Box::new(stderr),
             process: Process { child: tokio::sync::Mutex::new(child) },
+            links: tokio::sync::mpsc::channel(1).1,
         })
     }
 }
@@ -748,7 +828,7 @@ mod win {
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW,
         CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-        STARTF_USESTDHANDLES, STARTUPINFOEXW,
+        CREATE_SUSPENDED, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     };
 
     /// The container's name; its identity (SID) is derived from it.
@@ -1344,6 +1424,108 @@ mod win {
         }
     }
 
+    /// Watches for the programs a game starts, to catch the links it wants
+    /// opened. rundll32 only lives for a moment, so Windows is asked to
+    /// announce each new program rather than Peak looking around for them.
+    mod links {
+        use super::*;
+        use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, UNICODE_STRING};
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectAssociateCompletionPortInformation, SetInformationJobObject, JOBOBJECT_ASSOCIATE_COMPLETION_PORT,
+        };
+        use windows_sys::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED};
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenProcess, SetThreadPriority, PROCESS_QUERY_LIMITED_INFORMATION, THREAD_PRIORITY_HIGHEST};
+
+        const JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO: u32 = 4;
+        const JOB_OBJECT_MSG_NEW_PROCESS: u32 = 6;
+        const PROCESS_COMMAND_LINE_INFORMATION: i32 = 60;
+
+        #[link(name = "ntdll")]
+        unsafe extern "system" {
+            fn NtQueryInformationProcess(process: HANDLE, class: i32, info: *mut core::ffi::c_void, len: u32, needed: *mut u32) -> i32;
+        }
+
+        /// Handles may be used from any thread.
+        struct Watch {
+            job: Owned,
+            port: Owned,
+        }
+        unsafe impl Send for Watch {}
+
+        /// Start watching a game that hasn't run yet. Without it (Windows
+        /// said no) the game still works; its links just don't open.
+        pub fn watch(process: HANDLE) -> tokio::sync::mpsc::Receiver<String> {
+            let (tx, rx) = tokio::sync::mpsc::channel(8);
+            let watch = unsafe {
+                let port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, std::ptr::null_mut(), 0, 1);
+                if port.is_null() {
+                    return rx;
+                }
+                let port = Owned(port);
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    return rx;
+                }
+                let job = Owned(job);
+                let info = JOBOBJECT_ASSOCIATE_COMPLETION_PORT { CompletionKey: std::ptr::null_mut(), CompletionPort: port.0 };
+                let size = std::mem::size_of_val(&info) as u32;
+                if SetInformationJobObject(job.0, JobObjectAssociateCompletionPortInformation, &info as *const _ as *const _, size) == 0 || AssignProcessToJobObject(job.0, process) == 0 {
+                    return rx;
+                }
+                Watch { job, port }
+            };
+            std::thread::spawn(move || {
+                let watch = watch;
+                // A busy game mustn't keep this waiting until rundll32 is gone.
+                unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+                loop {
+                    let (mut msg, mut key, mut value) = (0u32, 0usize, std::ptr::null_mut::<OVERLAPPED>());
+                    if unsafe { GetQueuedCompletionStatus(watch.port.0, &mut msg, &mut key, &mut value, INFINITE) } == 0 {
+                        break;
+                    }
+                    match msg {
+                        JOB_OBJECT_MSG_NEW_PROCESS => {
+                            if let Some(link) = command_line(value as usize as u32).and_then(|c| link_in_command(&c)) {
+                                let _ = tx.try_send(link);
+                            }
+                        }
+                        JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO => break,
+                        _ => {}
+                    }
+                }
+                drop(watch.job);
+            });
+            rx
+        }
+
+        fn command_line(pid: u32) -> Option<String> {
+            unsafe {
+                let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                if h.is_null() {
+                    return None;
+                }
+                let h = Owned(h);
+                // u64s, so the UNICODE_STRING at the start is aligned.
+                let mut buf = vec![0u64; 1024];
+                for _ in 0..2 {
+                    let mut needed = 0u32;
+                    if NtQueryInformationProcess(h.0, PROCESS_COMMAND_LINE_INFORMATION, buf.as_mut_ptr() as *mut _, (buf.len() * 8) as u32, &mut needed) >= 0 {
+                        let s = &*(buf.as_ptr() as *const UNICODE_STRING);
+                        if s.Buffer.is_null() {
+                            return None;
+                        }
+                        return Some(String::from_utf16_lossy(std::slice::from_raw_parts(s.Buffer, s.Length as usize / 2)));
+                    }
+                    if needed as usize <= buf.len() * 8 {
+                        return None;
+                    }
+                    buf = vec![0u64; needed as usize / 8 + 1];
+                }
+                None
+            }
+        }
+    }
+
     struct Running {
         handle: Owned,
         _cursor: cursor::Grant,
@@ -1481,7 +1663,7 @@ mod win {
                 std::ptr::null(),
                 std::ptr::null(),
                 1,
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | CREATE_SUSPENDED,
                 block.as_ptr() as *const _,
                 cwd.as_ptr(),
                 &si.StartupInfo,
@@ -1491,7 +1673,16 @@ mod win {
             if created == 0 {
                 return Err(Error::msg(format!("Couldn't start the game in protected play: {}", std::io::Error::last_os_error())));
             }
+            // Watched from before its first instruction, then let go.
+            let links = links::watch(pi.hProcess);
+            let resumed = ResumeThread(pi.hThread);
+            let problem = std::io::Error::last_os_error();
             CloseHandle(pi.hThread);
+            if resumed == u32::MAX {
+                TerminateProcess(pi.hProcess, 1);
+                CloseHandle(pi.hProcess);
+                return Err(Error::msg(format!("Couldn't start the game in protected play: {problem}")));
+            }
             drop((in_r, out_w, err_w));
 
             let take = |h: Owned| {
@@ -1499,7 +1690,7 @@ mod win {
                 std::mem::forget(h);
                 Box::new(tokio::fs::File::from_std(std::fs::File::from_raw_handle(raw as _))) as Box<dyn tokio::io::AsyncRead + Send + Unpin>
             };
-            Ok(Spawned { pid: pi.dwProcessId, stdout: take(out_r), stderr: take(err_r), process: Process(Arc::new(Running { handle: Owned(pi.hProcess), _cursor: cursor })) })
+            Ok(Spawned { pid: pi.dwProcessId, stdout: take(out_r), stderr: take(err_r), process: Process(Arc::new(Running { handle: Owned(pi.hProcess), _cursor: cursor })), links })
         }
     }
 }
@@ -1516,6 +1707,96 @@ mod tests {
         assert_eq!(quote_arg(r#"say "hi""#), r#""say \"hi\"""#);
         assert_eq!(quote_arg(r"C:\Program Files\Java\"), r#""C:\Program Files\Java\\""#);
         assert_eq!(quote_arg(r"C:\no\spaces\"), r"C:\no\spaces\");
+    }
+
+    #[test]
+    fn finds_links_the_game_opens() {
+        let find = |s: &str| link_in_command(s);
+        assert_eq!(find("rundll32 url.dll,FileProtocolHandler https://a.com/x?a=1&b=2").as_deref(), Some("https://a.com/x?a=1&b=2"));
+        assert_eq!(find(r#""C:\Windows\System32\rundll32.exe" url.dll,FileProtocolHandler "https://a.com/x y""#).as_deref(), Some("https://a.com/x y"));
+        assert_eq!(find("rundll32 url.dll,FileProtocolHandler"), None);
+        assert_eq!(find("rundll32 shell32.dll,Control_RunDLL"), None);
+        assert_eq!(find("cmd /c echo url.dll,FileProtocolHandler https://a.com"), None);
+    }
+
+    #[test]
+    fn only_opens_ordinary_web_pages() {
+        assert_eq!(safe_link("https://www.apollonetwork.org/servers/rlcraft").as_deref(), Some("https://www.apollonetwork.org/servers/rlcraft"));
+        assert!(safe_link("http://example.com:8080/a?b=c#d").is_some());
+        for bad in [
+            "file:///C:/Windows/System32/calc.exe",
+            r"C:\Windows\System32\calc.exe",
+            r"\\evil.com\share\x.exe",
+            "ms-settings:privacy",
+            "steam://run/440",
+            "javascript:alert(1)",
+            "http://localhost:1420/",
+            "http://127.0.0.1/",
+            "http://0x7f.1/",
+            "http://2130706433/",
+            "http://192.168.1.1/admin",
+            "http://[::1]/",
+            "http://router/",
+            "http://nas.local/",
+            "http://localhost./",
+            "https://google.com@evil.com/",
+            "",
+        ] {
+            assert_eq!(safe_link(bad), None, "{bad}");
+        }
+        assert_eq!(safe_link(&format!("https://a.com/{}", "x".repeat(3000))), None);
+    }
+
+    #[test]
+    fn limits_how_many_links_open() {
+        let (mut limit, start) = (LinkLimit::default(), std::time::Instant::now());
+        assert_eq!((0..8).filter(|_| limit.allow(start)).count(), 5);
+        assert!(limit.allow(start + std::time::Duration::from_secs(61)));
+    }
+
+    /// Opens links from inside the container the two ways Minecraft does, many
+    /// times over, and checks Peak hears of every one (nothing is opened).
+    /// PEAK_LINK_PROBE is a folder with a compiled P.class, PEAK_LINK_JRE a
+    /// Java to run it with; see java8/P.java.
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore]
+    async fn hears_links_from_a_protected_game() {
+        use tokio::io::AsyncReadExt;
+        let (Ok(probe), Ok(jre)) = (std::env::var("PEAK_LINK_PROBE"), std::env::var("PEAK_LINK_JRE")) else { return };
+        let root = std::env::temp_dir().join(format!("peak-link-test-{}", std::process::id()));
+        let paths = Paths { root: root.clone() };
+        let (work, home) = (root.join("work"), root.join("jre"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::copy(Path::new(&probe).join("P.class"), work.join("P.class")).unwrap();
+        std::process::Command::new("robocopy").arg(&jre).arg(&home).args(["/E", "/NFL", "/NDL", "/NJH", "/NJS"]).status().unwrap();
+        let java = home.join("bin").join("java.exe");
+        let opener = java8_opener(&paths, &java);
+        let mut access = Access { read: vec![home.clone()], write: vec![work.clone()], network: true };
+        access.read.extend(opener.clone());
+        let env = environment(&paths, "test", std::env::vars(), &[]);
+        let mut args = java_args(&paths, "test", opener.as_deref(), &[]);
+        let how = if opener.is_some() { "awt" } else { "dll" };
+        args.extend(["-cp", ".", "P", how, "100"].iter().map(|s| s.to_string()));
+        let mut sp = spawn(&paths, &java, &args, &env, &work, &access).await.unwrap();
+        let mut links = sp.links;
+        let heard = tokio::spawn(async move {
+            let mut all = vec![];
+            while let Some(l) = links.recv().await {
+                all.push(l);
+            }
+            all
+        });
+        let mut out = String::new();
+        sp.stdout.read_to_string(&mut out).await.unwrap();
+        sp.stderr.read_to_string(&mut out).await.unwrap();
+        let heard = heard.await.unwrap();
+        drop(sp.process);
+        revoke_all(&paths).await.unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        println!("{how}: heard {} of 100; {out}", heard.len());
+        assert_eq!(heard.len(), 100, "{out}");
+        assert!(heard.iter().all(|l| l.starts_with("https://example.com/peak?a=1&n=")), "{heard:?}");
     }
 
     #[cfg(windows)]
@@ -1866,7 +2147,7 @@ mod tests {
             unopened: None,
         };
         let plan = launch::plan(&paths, &inst, &version, &account, &settings).await.unwrap();
-        let args = java_args(&paths, &inst.id, &plan.java_args);
+        let args = java_args(&paths, &inst.id, None, &plan.java_args);
         let access = access_for(&paths, &inst.id, &plan.game_dir, &plan.java, &[], true);
         let env = environment(&paths, &inst.id, std::env::vars(), &plan.env);
         let sp = spawn(&paths, &plan.java, &args, &env, &plan.game_dir, &access).await.unwrap();
