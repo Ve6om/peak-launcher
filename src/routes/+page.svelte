@@ -23,6 +23,8 @@
   import ShareWithFriendDialog from '$lib/components/ShareWithFriendDialog.svelte';
   import JoinInviteDialog from '$lib/components/JoinInviteDialog.svelte';
   import { invite } from '$lib/invite.svelte';
+  import ProjectModal from '$lib/components/ProjectModal.svelte';
+  import { modpackLink } from '$lib/discover.svelte';
   import JavaChoicePrompt from '$lib/components/JavaChoicePrompt.svelte';
   import ServerPackDialog from '$lib/components/ServerPackDialog.svelte';
   import DependencyDialog from '$lib/components/DependencyDialog.svelte';
@@ -85,11 +87,11 @@
     untrack(syncSocial);
   });
 
-  // Dialogs about one instance get the last instance they were opened for,
+  // Dialogs about one thing get the last one they were opened for,
   // not app.x itself: closing sets app.x to null, but the dialog stays up
   // for its fade-out and would be handed null in the meantime.
-  function lastOf(get: () => Instance | null) {
-    let last = $state<Instance | null>(null);
+  function lastOf<T>(get: () => T | null) {
+    let last = $state<T | null>(null);
     $effect.pre(() => {
       const v = get();
       if (v) last = v;
@@ -106,6 +108,15 @@
   const sharing = lastOf(() => app.sharing);
   const grouping = lastOf(() => app.grouping);
   const packVersionFor = lastOf(() => app.packVersionFor);
+  const linkedPack = lastOf(() => modpackLink.current);
+
+  // Installing the pack from a link opens its instance: the dialog is done,
+  // also when the file had to be downloaded by hand first.
+  $effect(() => {
+    app.view;
+    app.selectedId;
+    untrack(() => (modpackLink.current = null));
+  });
 
   let main = $state<HTMLElement>();
   // Scroll back to the top when switching pages.
@@ -185,6 +196,19 @@
 {/if}
 {#if invite.current}
   <JoinInviteDialog />
+{/if}
+{#if app.ready && modpackLink.current && linkedPack.value}
+  {#key linkedPack.value}
+    <ProjectModal
+      projectId={linkedPack.value.id}
+      wantedVersion={linkedPack.value.version}
+      fromLink
+      instanceId=""
+      kind="modpack"
+      onclose={() => (modpackLink.current = null)}
+      oninstalled={() => {}}
+    />
+  {/key}
 {/if}
 {#if app.sharing && sharing.value}
   <ShareWithFriendDialog inst={sharing.value} onclose={() => (app.sharing = null)} />

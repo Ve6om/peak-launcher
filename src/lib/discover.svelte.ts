@@ -18,11 +18,18 @@ export function openServerLink(id: string) {
   go('servers');
 }
 
-/** A peak:// link: a server-list entry, or a friend's invite to a server. */
-export type PeakLink = ({ kind: 'server'; id: string }) | ({ kind: 'play'; id: string }) | ({ kind: 'join' } & JoinInvite);
+/** The modpack a peak:// link points to, shown over the page until it's closed. */
+export const modpackLink = $state<{ current: { id: string; version: string | null } | null }>({ current: null });
+
+/** A peak:// link: a server-list entry, a modpack, or a friend's invite to a server. */
+export type PeakLink = ({ kind: 'server'; id: string }) | ({ kind: 'modpack'; id: string; version: string | null }) | ({ kind: 'play'; id: string }) | ({ kind: 'join' } & JoinInvite);
 
 export function openLink(link: PeakLink) {
   if (link.kind === 'server') return openServerLink(link.id);
+  if (link.kind === 'modpack') {
+    modpackLink.current = { id: link.id, version: link.version };
+    return;
+  }
   if (link.kind === 'play') return playFromShortcut(link.id);
   const { kind: _, ...rest } = link;
   invite.current = rest;
