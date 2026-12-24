@@ -107,11 +107,42 @@ pub async fn fetch(paths: &Paths, project_id: &str, version_id: Option<&str>) ->
     ))
 }
 
+/// What to tell the player about a zip that is neither a Modrinth pack nor a
+/// CurseForge pack Peak can read.
+fn not_a_pack<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>) -> &'static str {
+    let mut manifest = String::new();
+    if let Ok(entry) = zip.by_name("manifest.json") {
+        let _ = entry.take(4 * 1024 * 1024).read_to_string(&mut manifest);
+    }
+    if manifest.contains("minecraftModpack") || manifest.contains("modLoaders") {
+        return "This looks like a CurseForge profile, but its manifest.json can't be read. Try exporting it again.";
+    }
+    // Some tools zip with backslashes.
+    let names: Vec<String> = zip.file_names().map(|n| n.replace('\\', "/")).collect();
+    let has = |file: &str| names.iter().any(|n| n.rsplit('/').next() == Some(file));
+    let at_top = |file: &str| names.iter().any(|n| n == file);
+    if has("mmc-pack.json") {
+        return "This is a Prism or MultiMC instance. Unzip it, then add the folder with Import > Choose a folder in your Library.";
+    }
+    if at_top("pack.mcmeta") {
+        return "This is a resource pack or data pack, not a modpack. Resource packs go in an instance's resourcepacks folder, and data packs are added from its Worlds tab.";
+    }
+    if has("level.dat") {
+        return "This zip has a Minecraft world in it, not a modpack.";
+    }
+    if names.iter().any(|n| n.ends_with(".jar")) {
+        return "This zip has mods in it, but it isn't a modpack file. It may be a server pack. Peak needs a Modrinth .mrpack or a profile exported from CurseForge.";
+    }
+    "This isn't a modpack. Peak needs a Modrinth .mrpack or a profile exported from CurseForge."
+}
+
 fn read_index(mrpack: &Path) -> Result<Index> {
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(mrpack)?)?;
-    let mut entry = zip
-        .by_name("modrinth.index.json")
-        .map_err(|_| Error::msg("This isn't a Modrinth modpack (no modrinth.index.json)"))?;
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(mrpack)?)
+        .map_err(|_| Error::msg("Peak couldn't open this file. It may be damaged or not fully downloaded."))?;
+    if zip.index_for_name("modrinth.index.json").is_none() {
+        return Err(Error::msg(not_a_pack(&mut zip)));
+    }
+    let mut entry = zip.by_name("modrinth.index.json")?;
     let mut buf = String::new();
     entry.read_to_string(&mut buf)?;
     Ok(serde_json::from_str(&buf)?)
@@ -221,6 +252,32 @@ pub async fn populate(paths: &Paths, inst: &Instance, mrpack: &Path, index: &Ind
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_what_a_wrong_file_is() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("peak-wrong-pack-{}.zip", std::process::id()));
+        let error = |files: &[(&str, &str)]| {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            for (name, text) in files {
+                zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+                zip.write_all(text.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+            read_index(&path).unwrap_err().to_string()
+        };
+        assert!(error(&[("manifest.json", r#"{"manifestType":"minecraftModpack"}"#)]).contains("CurseForge profile"));
+        assert!(error(&[("My Pack/mmc-pack.json", "{}"), ("My Pack/.minecraft/mods/a.jar", "")]).contains("Prism"));
+        assert!(error(&[("pack.mcmeta", "{}")]).contains("resource pack"));
+        assert!(error(&[("New World/level.dat", "")]).contains("world"));
+        assert!(error(&[("mods/a.jar", ""), ("run.bat", "")]).contains("server pack"));
+        // Some other program's manifest isn't a CurseForge one.
+        assert!(error(&[("manifest.json", "{}")]).starts_with("This isn't a modpack"));
+
+        std::fs::write(&path, "half a download").unwrap();
+        assert!(read_index(&path).unwrap_err().to_string().contains("damaged"));
+        let _ = std::fs::remove_file(&path);
+    }
 
     /// cargo test -- --ignored --nocapture modpack_flow
     #[tokio::test]
