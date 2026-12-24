@@ -451,7 +451,7 @@ export async function init() {
   if ((settings.language ?? '') !== rememberedLanguage()) await loadLanguage(settings.language ?? '');
   api.modSearchAll().then((m) => (app.modSearches = m)).catch(() => {});
 
-  // peak:// links from the website's "Play in Peak" buttons.
+  // peak:// links from "Play in Peak" and "Install in Peak" buttons.
   const { openLink } = await import('./discover.svelte');
   await on<PeakLink>('open-link', (link) => {
     api.takePendingLink().catch(() => {});

@@ -16,6 +16,8 @@
     instanceId,
     kind,
     installed = false,
+    wantedVersion = null,
+    fromLink = false,
     onclose,
     oninstalled
   }: {
@@ -23,6 +25,10 @@
     instanceId: string;
     kind: BrowseKind;
     installed?: boolean;
+    /** Pick this version to start with, rather than the newest release. */
+    wantedVersion?: string | null;
+    /** Opened by a peak:// link, so the id may be wrong. */
+    fromLink?: boolean;
     onclose: () => void;
     oninstalled: () => void;
   } = $props();
@@ -40,20 +46,32 @@
         api.contentProject(projectId),
         k === 'modpack' ? api.modpackVersions(projectId) : api.contentVersions(instanceId, k, projectId)
       ]);
+      if (fromLink && k === 'modpack' && p.project_type !== 'modpack') {
+        toast(t('That link is for {title}, which isn\'t a modpack.', { title: p.title }), 'error');
+        onclose();
+        return;
+      }
       project = p;
       versions = v;
-      versionId = (v.find((x) => x.version_type === 'release') ?? v[0])?.id ?? '';
+      const wanted = wantedVersion ? v.find((x) => x.id === wantedVersion) : undefined;
+      if (wantedVersion && !wanted && v.length) toast(t('Peak couldn\'t find the version in that link, so the newest release is selected.'), 'info');
+      versionId = (wanted ?? v.find((x) => x.version_type === 'release') ?? v[0])?.id ?? '';
     } catch (e) {
-      toast(errorText(e), 'error');
+      toast(fromLink && notFound(e) ? t('Peak couldn\'t find that modpack. The link may be wrong, or the pack was taken down.') : errorText(e), 'error');
       onclose();
     }
   });
+
+  /** The site has no such project (rather than, say, being offline). */
+  function notFound(e: unknown) {
+    return /\(404 Not Found\)|couldn't find that modpack|^Bad \w+ id/.test(errorText(e));
+  }
 
   async function install() {
     const k = kind;
     installing = true;
     if (k === 'modpack') {
-      const inst = await installModpack({ projectId, versionId: versionId || null });
+      const inst = await installModpack({ projectId: project?.id ?? projectId, versionId: versionId || null });
       installing = false;
       if (inst) onclose();
       return;

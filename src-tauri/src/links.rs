@@ -1,11 +1,13 @@
-//! peak:// links, so the website can open Peak on a server: the server
-//! list's "Play in Peak" button, and invite links a player shares with a
-//! friend. Everything in a link is checked, and a link never starts the game
-//! by itself (the player still presses Play).
+//! peak:// links, so a website can open Peak on a server or a modpack: the
+//! server list's "Play in Peak" button, invite links a player shares with a
+//! friend, and "Install in Peak" buttons. Everything in a link is checked, and
+//! a link never installs or starts anything by itself (the player still
+//! presses Install or Play).
 //!
 //!   peak://server/<listing id>
 //!   peak://join?s=<address>&n=<server name>&mc=<minecraft version>
 //!                &p=<modpack id>&pn=<modpack name>&v=<version id>&vn=<version name>
+//!   peak://modpack/<modpack id>?v=<version id>
 
 use serde::Serialize;
 use std::sync::Mutex;
@@ -31,6 +33,8 @@ pub enum Link {
         version: Option<String>,
         version_name: Option<String>,
     },
+    /// A modpack to show, ready to install (on a certain version, if given).
+    Modpack { id: String, version: Option<String> },
     /// Start an instance: only ever from a desktop shortcut's arguments
     /// (see launcher::shortcut), never from a peak:// link.
     Play { id: String },
@@ -85,8 +89,22 @@ pub fn join_link(url: &str) -> Option<Link> {
     Some(Link::Join { address: address.trim().to_string(), name, game_version, pack, pack_name, version, version_name })
 }
 
+/// The modpack in a peak://modpack link, if it's a valid one.
+pub fn modpack_link(url: &str) -> Option<Link> {
+    let rest = url.trim().strip_prefix("peak://modpack/")?;
+    let rest = rest.split('#').next()?;
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    // The ":" in "cf:123" may arrive escaped; nothing else in an id needs it.
+    let pack = id(&path.trim_end_matches('/').replace("%3A", ":").replace("%3a", ":"))?;
+    let version = match reqwest::Url::parse(&format!("peak://modpack?{query}")).ok()?.query_pairs().find(|(k, _)| k == "v") {
+        Some((_, v)) => Some(id(&v)?),
+        None => None,
+    };
+    Some(Link::Modpack { id: pack, version })
+}
+
 pub fn parse(url: &str) -> Option<Link> {
-    listing_id(url).map(|id| Link::Server { id }).or_else(|| join_link(url))
+    listing_id(url).map(|id| Link::Server { id }).or_else(|| join_link(url)).or_else(|| modpack_link(url))
 }
 
 /// Bring Peak forward and tell the window what to open.
@@ -155,5 +173,30 @@ mod tests {
         assert_eq!(parse("peak://join?n=No%20address"), None);
         assert_eq!(parse("peak://join?s=a.example&p=..%2F..%2Fetc"), None);
         assert_eq!(parse("peak://joinx?s=a.example"), None);
+    }
+
+    #[test]
+    fn modpack_links() {
+        let pack = |id: &str, version: Option<&str>| Some(Link::Modpack { id: id.into(), version: version.map(Into::into) });
+        assert_eq!(parse("peak://modpack/cf:285109"), pack("cf:285109", None));
+        assert_eq!(parse("peak://modpack/cf%3A285109/"), pack("cf:285109", None));
+        assert_eq!(parse("peak://modpack/ftb:12"), pack("ftb:12", None));
+        assert_eq!(parse("peak://modpack/technic:tekkit-2"), pack("technic:tekkit-2", None));
+        // Modrinth ids are case sensitive.
+        assert_eq!(parse("peak://modpack/Jkb29YJU?v=aB3dE6gH"), pack("Jkb29YJU", Some("aB3dE6gH")));
+        assert_eq!(parse("peak://modpack/cf:285109/?utm_source=x&v=4612979#top"), pack("cf:285109", Some("4612979")));
+        // Anything off is refused.
+        assert_eq!(parse("peak://modpack/"), None);
+        assert_eq!(parse("peak://modpack"), None);
+        assert_eq!(parse("peak://modpack/?v=1"), None);
+        assert_eq!(parse("peak://modpack/../../etc"), None);
+        assert_eq!(parse("peak://modpack/cf:1%2F..%2F2"), None);
+        assert_eq!(parse("peak://modpack/cf:1/files"), None);
+        assert_eq!(parse("peak://modpack/two words"), None);
+        assert_eq!(parse(&format!("peak://modpack/{}", "a".repeat(65))), None);
+        assert_eq!(parse("peak://modpack/cf:285109?v=..%2F1"), None);
+        assert_eq!(parse("peak://modpack/cf:285109?v="), None);
+        assert_eq!(parse("peak://modpacks/cf:285109"), None);
+        assert_eq!(parse("https://modpack/cf:285109"), None);
     }
 }
