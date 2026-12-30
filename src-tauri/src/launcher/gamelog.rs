@@ -3,6 +3,47 @@
 //! lines each. They're turned back into the usual "[time] [thread/LEVEL]:"
 //! lines here, so the console is readable and holds four times as much.
 
+use tokio::io::{AsyncBufRead, AsyncBufReadExt};
+
+/// The next line of output, or None once the stream ends. Older Java versions
+/// print in the computer's own encoding instead of UTF-8, so a line can hold
+/// any bytes. That must never end the reading: the console would stay stuck
+/// for the rest of the game.
+pub async fn next_line(from: &mut (impl AsyncBufRead + Unpin)) -> Option<String> {
+    let mut buf = Vec::new();
+    match from.read_until(b'\n', &mut buf).await {
+        Ok(n) if n > 0 => {}
+        _ => return None,
+    }
+    if buf.ends_with(b"\n") {
+        buf.pop();
+        if buf.ends_with(b"\r") {
+            buf.pop();
+        }
+    }
+    Some(String::from_utf8(buf).unwrap_or_else(|e| decode_local(e.as_bytes())))
+}
+
+/// Text in the computer's own encoding (Windows-1252 on an English one).
+#[cfg(windows)]
+fn decode_local(bytes: &[u8]) -> String {
+    use windows_sys::Win32::Globalization::{MultiByteToWideChar, CP_ACP};
+    let lossy = || String::from_utf8_lossy(bytes).into_owned();
+    let Ok(len) = i32::try_from(bytes.len()) else { return lossy() };
+    // Never more UTF-16 units than there were bytes.
+    let mut wide = vec![0u16; bytes.len()];
+    let n = unsafe { MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), len) };
+    if n <= 0 {
+        return lossy();
+    }
+    String::from_utf16_lossy(&wide[..n as usize])
+}
+
+#[cfg(not(windows))]
+fn decode_local(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 /// Reads one stream (stdout or stderr) a line at a time.
 #[derive(Default)]
 pub struct Reader {
@@ -109,6 +150,35 @@ mod tests {
         let mut out: Vec<String> = text.lines().flat_map(|l| r.feed(l.to_string())).collect();
         out.extend(r.flush());
         out
+    }
+
+    #[tokio::test]
+    async fn keeps_reading_after_text_that_isnt_utf8() {
+        let mut from: &[u8] = b"first\r\nCrop Things\x99.\r\n\n\xa7eJourneyMap\ncaf\xc3\xa9\nlast";
+        let mut out = Vec::new();
+        while let Some(l) = next_line(&mut from).await {
+            out.push(l);
+        }
+        assert_eq!(out.len(), 6, "{out:?}");
+        assert_eq!(out[0], "first");
+        assert!(out[1].starts_with("Crop Things"));
+        assert_eq!((out[2].as_str(), out[4].as_str(), out[5].as_str()), ("", "caf\u{e9}", "last"));
+    }
+
+    /// Reads a real log: PEAK_TEST_LOG=<file> cargo test --lib -- --ignored --nocapture reads_a_whole_log
+    #[tokio::test]
+    #[ignore]
+    async fn reads_a_whole_log() {
+        let bytes = std::fs::read(std::env::var("PEAK_TEST_LOG").unwrap()).unwrap();
+        let (mut from, mut n) = (&bytes[..], 0);
+        while let Some(l) = next_line(&mut from).await {
+            n += 1;
+            if !l.is_ascii() && l.len() < 200 {
+                println!("{n}: {l}");
+            }
+        }
+        println!("{n} lines read");
+        assert_eq!(n, bytes.split_inclusive(|b| *b == b'\n').count());
     }
 
     #[test]
