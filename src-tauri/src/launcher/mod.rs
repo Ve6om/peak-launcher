@@ -12,6 +12,7 @@ pub mod importer;
 pub mod install;
 pub mod instances;
 pub mod java;
+pub mod joinfix;
 pub mod jvmflags;
 pub mod keylock;
 pub mod launch;

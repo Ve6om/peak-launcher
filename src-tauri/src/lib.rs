@@ -370,6 +370,17 @@ async fn launch_instance(app: AppHandle, state: State<'_, AppState>, id: String,
     if let Err(e) = launcher::shared::before_launch(&paths, &plan.game_dir, &inst.shared, &inst.game_version) {
         log(format!("[Peak] Couldn't bring in the shared settings and packs: {e}"), "launcher");
     }
+    // Left over if Peak was closed before the last game was.
+    if let Err(e) = launcher::joinfix::restore(&paths.instance(&id), &plan.game_dir) {
+        log(format!("[Peak] Couldn't put Universal Tweaks' loading sound back: {e}"), "launcher");
+    }
+    if launch_inst.quick_play.mode == "server" && !launch_inst.quick_play.value.trim().is_empty() {
+        match launcher::joinfix::before_join(&paths.instance(&id), &plan.game_dir) {
+            Ok(true) => log("[Peak] Universal Tweaks' loading sound is off for this session. It would leave \"Logging in...\" on the screen when joining a server directly.".to_string(), "launcher"),
+            Ok(false) => {}
+            Err(e) => log(format!("[Peak] Couldn't turn off Universal Tweaks' loading sound: {e}"), "launcher"),
+        }
+    }
     if let Some(name) = launcher::protect::check_new_mods(&paths, &mut inst, &settings).await {
         log(format!("[Peak] {name} isn't on Modrinth or CurseForge, so this instance is protected from now on. Pick Normal in its Settings tab if you trust it."), "launcher");
         let _ = app.emit("protection-auto", AutoEvent { instance_id: id.clone(), mod_name: name });
@@ -506,6 +517,9 @@ async fn launch_instance(app: AppHandle, state: State<'_, AppState>, id: String,
             if launcher::protect::save_report(&paths, &id, &report).await.is_ok() {
                 let _ = app2.emit("protection-report", RefusedEvent { instance_id: id.clone(), path: String::new() });
             }
+        }
+        if let Err(e) = launcher::joinfix::restore(&paths.instance(&id), &plan.game_dir) {
+            eprintln!("Couldn't put the loading sound back for {id}: {e}");
         }
         if let Ok(mut fresh) = instances::get(&paths, &id).await {
             fresh.playtime_secs += started.elapsed().as_secs();
