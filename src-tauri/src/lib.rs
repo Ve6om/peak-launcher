@@ -30,7 +30,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::BufReader;
 use tokio::sync::oneshot;
 
 pub struct AppState {
@@ -452,9 +452,9 @@ async fn launch_instance(app: AppHandle, state: State<'_, AppState>, id: String,
                         );
                     }
                 };
-                let mut lines = BufReader::new(pipe).lines();
+                let mut lines = BufReader::new(pipe);
                 let mut reader = launcher::gamelog::Reader::default();
-                while let Ok(Some(line)) = lines.next_line().await {
+                while let Some(line) = launcher::gamelog::next_line(&mut lines).await {
                     reader.feed(line).into_iter().for_each(&show);
                 }
                 reader.flush().into_iter().for_each(&show);
