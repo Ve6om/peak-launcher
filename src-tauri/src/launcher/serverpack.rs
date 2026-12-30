@@ -42,7 +42,7 @@ const KNOWN_CLIENT: &[&str] = &[
     "packmenu", "loadmyresources", "resourcepackoverrides", "itemborders", "visuality", "effective", "particlerain",
     "physicsmod", "firstperson", "betterclouds", "distanthorizons_client", "farsight", "sounds", "extrasounds",
     "auudio", "konkrete", "smoothscrollingeverywhere", "smoothswapping", "inventoryhud", "toastcontrol", "betterpingdisplay",
-    "durabilitytooltip", "enchantmentdescriptions_client", "chatanimation", "wthit_client", "jade_client",
+    "durabilitytooltip", "enchantmentdescriptions_client", "enchdesc", "chatanimation", "wthit_client", "jade_client",
 ];
 
 /// Folders a server needs from the instance; everything else (saves, resource
@@ -142,12 +142,17 @@ fn classify(info: &ModInfo, modrinth: Option<&(String, String)>, known: &HashSet
             _ => (false, true, format!("Marked server-only in {src}")),
         };
     }
+    let listed = info.provides.iter().any(|id| known.contains(&id.to_lowercase()));
     if let Some((client, server)) = modrinth {
         if server == "unsupported" {
             return (true, true, "Modrinth: client only".into());
         }
         if client == "unsupported" {
             return (false, true, "Modrinth: server only".into());
+        }
+        // "Optional" on the server often only means it does no harm there.
+        if client == "required" && server == "optional" && listed {
+            return (true, false, "Known client-only mod".into());
         }
         // "unknown" means the author never filled it in, so look further.
         if server != "unknown" {
@@ -157,7 +162,7 @@ fn classify(info: &ModInfo, modrinth: Option<&(String, String)>, known: &HashSet
     if info.environment.as_deref() == Some("client") {
         return (true, false, "Only needs Minecraft on the client (mods.toml)".into());
     }
-    if info.provides.iter().any(|id| known.contains(&id.to_lowercase())) {
+    if listed {
         return (true, false, "Known client-only mod".into());
     }
     (false, false, "No client-only marker found, kept to be safe".into())
@@ -210,14 +215,19 @@ fn decide(scanned: &[Scanned], sides: &HashMap<String, (String, String)>, known:
         })
         .collect();
 
-    // A server mod that needs a "client-only" one keeps it on the server.
+    // A server mod that needs a "client-only" one keeps it on the server,
+    // unless another server mod already has what it needs: Sodium and Iris,
+    // for one, carry copies of the same Fabric API parts as many others.
     loop {
         let mut changed = false;
+        let have: HashSet<&String> = scanned.iter().zip(&out).filter(|(_, m)| !m.client_only).flat_map(|(s, _)| &s.info.provides).collect();
         let needed: HashMap<String, String> = scanned
             .iter()
             .zip(&out)
             .filter(|(_, m)| !m.client_only)
-            .flat_map(|(s, m)| s.info.requires.iter().map(move |r| (r.clone(), m.name.clone())))
+            .flat_map(|(s, m)| s.info.requires.iter().map(move |r| (r, m.name.clone())))
+            .filter(|(r, _)| !have.contains(r))
+            .map(|(r, name)| (r.clone(), name))
             .collect();
         for (s, m) in scanned.iter().zip(out.iter_mut()) {
             if !m.client_only {
@@ -556,6 +566,35 @@ mod tests {
     }
 
     #[test]
+    fn client_mods_arent_kept_for_what_the_server_already_has() {
+        let mods = vec![
+            scanned("sodium", info(&["sodium", "fabric_api_base"], &[], None)),
+            scanned("iris", info(&["iris", "fabric_api_base"], &[], None)),
+            scanned("api", info(&["fabric_api", "fabric_api_base"], &[], None)),
+            scanned("runes", info(&["runes"], &["fabric_api_base"], None)),
+        ];
+        let client = ("required".to_string(), "unsupported".to_string());
+        let sides = HashMap::from([("sodium".to_string(), client.clone()), ("iris".to_string(), client)]);
+        let client_files = |mods: &[Scanned]| -> Vec<String> {
+            decide(mods, &sides, &builtin()).into_iter().filter(|m| m.client_only).map(|m| m.file_name).collect()
+        };
+        assert_eq!(client_files(&mods), ["iris.jar", "sodium.jar"]);
+        // Without the API mod, the copies inside them are all there is.
+        let without: Vec<_> = mods.into_iter().filter(|m| m.file_name != "api.jar").collect();
+        assert!(client_files(&without).is_empty());
+    }
+
+    #[test]
+    fn listed_client_mods_may_be_optional_on_servers() {
+        let mods = vec![scanned("enchdesc", info(&["enchdesc"], &[], None)), scanned("lib", info(&["somelib"], &[], None))];
+        let optional = ("required".to_string(), "optional".to_string());
+        let sides = HashMap::from([("enchdesc".to_string(), optional.clone()), ("lib".to_string(), optional)]);
+        let out = decide(&mods, &sides, &builtin());
+        assert!(out[0].file_name == "enchdesc.jar" && out[0].client_only);
+        assert!(!out[1].client_only);
+    }
+
+    #[test]
     fn fabric_marker_beats_modrinth() {
         let mods = vec![scanned("a", info(&["a"], &[], Some(("client", "fabric.mod.json"))))];
         let mut sides = HashMap::new();
@@ -613,8 +652,12 @@ mod live {
         let client: Vec<_> = sides.iter().filter(|m| m.client_only).collect();
         let unsure = sides.iter().filter(|m| !m.sure).count();
         println!("{} mods: {} client-only, {} not sure", sides.len(), client.len(), unsure);
-        for m in &client {
-            println!("  CLIENT {:<40} {}{}", m.name, m.reason, if m.sure { "" } else { "  (check)" });
+        for m in &sides {
+            println!("  {} {:<40} {}{}", if m.client_only { "CLIENT" } else { "server" }, m.name, m.reason, if m.sure { "" } else { "  (check)" });
+        }
+        // PEAK_TEST_ANALYZE=1 stops here, without building the zip.
+        if std::env::var_os("PEAK_TEST_ANALYZE").is_some() {
+            return;
         }
         let out = std::env::temp_dir().join(format!("peak-serverpack-{id}.zip"));
         let opts = super::ServerPackOptions {
